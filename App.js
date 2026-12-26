@@ -1,4 +1,8 @@
 import 'react-native-url-polyfill/auto';
+import {
+  PlusJakartaSans_400Regular, PlusJakartaSans_500Medium, PlusJakartaSans_600SemiBold,
+  PlusJakartaSans_700Bold, PlusJakartaSans_800ExtraBold, useFonts,
+} from '@expo-google-fonts/plus-jakarta-sans';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient } from '@supabase/supabase-js';
@@ -12,7 +16,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Alert, BackHandler, FlatList, Image, KeyboardAvoidingView, Linking, Platform,
-  RefreshControl, ScrollView, Share, StatusBar as RNStatusBar, StyleSheet, Text, TextInput,
+  RefreshControl, ScrollView, Share, StatusBar as RNStatusBar, StyleSheet, Text as RNText, TextInput as RNTextInput,
   TouchableOpacity, View,
 } from 'react-native';
 
@@ -25,7 +29,17 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
   auth: { storage: AsyncStorage, autoRefreshToken: true, persistSession: true, detectSessionInUrl: false },
 });
 
-const C = { bg: '#0B0B0E', card: '#16161B', line: '#26262E', gold: '#E4C25B', cream: '#F6F2E6', dim: '#8D8A83', red: '#E5645A' };
+const C = {
+  bg: '#FFFFFF', soft: '#F5F6F8', line: '#E8E9EE', ink: '#111318', body: '#3D414B', dim: '#737885',
+  gold: '#9A7208', goldSoft: '#FBF3DC', red: '#C9372C',
+};
+const FONTS = { 400: 'PlusJakartaSans_400Regular', 500: 'PlusJakartaSans_500Medium', 600: 'PlusJakartaSans_600SemiBold', 700: 'PlusJakartaSans_700Bold', 800: 'PlusJakartaSans_800ExtraBold', 900: 'PlusJakartaSans_800ExtraBold' };
+const font = (style) => {
+  const weight = StyleSheet.flatten(style)?.fontWeight;
+  return [style, { fontFamily: FONTS[weight === 'bold' ? 700 : weight] || FONTS[400], fontWeight: 'normal' }];
+};
+const Text = ({ style, ...p }) => <RNText {...p} style={font(style)} />;
+const TextInput = ({ style, ...p }) => <RNTextInput {...p} style={font(style)} />;
 const mb = (b) => (b / 1048576).toFixed(1) + ' MB';
 const linkOf = (id) => `${WEB_URL}/?id=${id}`;
 
@@ -53,25 +67,25 @@ function AppIcon({ app, size = 56 }) {
   const box = { width: size, height: size, borderRadius: size * 0.26 };
   if (app.icon) return <Image source={{ uri: app.icon }} style={[box, { backgroundColor: C.line }]} />;
   return (
-    <LinearGradient colors={['#2E2A1C', '#1B1B22']} style={[box, s.center]}>
+    <LinearGradient colors={['#FDF6E2', '#F3E7C2']} style={[box, s.center]}>
       <Text style={{ color: C.gold, fontSize: size * 0.42, fontWeight: '900' }}>{(app.name || '?')[0].toUpperCase()}</Text>
     </LinearGradient>
   );
 }
 
 function Btn({ title, onPress, kind, disabled, icon }) {
-  const color = kind === 'ghost' ? C.cream : kind === 'danger' ? C.red : '#151208';
+  const color = kind === 'ghost' ? C.ink : kind === 'danger' ? C.red : '#FFFFFF';
   const inner = (
     <View style={s.btnRow}>
       {icon && <Ionicons name={icon} size={18} color={color} />}
-      <Text style={{ color, fontWeight: '800', fontSize: 15 }}>{title}</Text>
+      <Text style={{ color, fontWeight: '700', fontSize: 15 }}>{title}</Text>
     </View>
   );
   return (
     <TouchableOpacity activeOpacity={0.8} onPress={onPress} disabled={disabled} style={[{ marginTop: 12 }, disabled && { opacity: 0.5 }]}>
       {kind
-        ? <View style={[s.btn, s.ghost, kind === 'danger' && { borderColor: '#5A2B28' }]}>{inner}</View>
-        : <LinearGradient colors={['#F4DC8A', '#D3A93C']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.btn}>{inner}</LinearGradient>}
+        ? <View style={[s.btn, s.ghost, kind === 'danger' && { borderColor: '#F2C9C5' }]}>{inner}</View>
+        : <View style={[s.btn, { backgroundColor: C.ink }]}>{inner}</View>}
     </TouchableOpacity>
   );
 }
@@ -133,9 +147,10 @@ function List({ mine, user, admin, open }) {
 
   const header = !mine && !q.trim() ? (
     <View>
-      <LinearGradient colors={['#3A3017', '#1A1710']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.hero}>
-        <Text style={s.heroSmall}>WELCOME TO ZYLD</Text>
+      <LinearGradient colors={['#1B1D24', '#111318']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.hero}>
+        <Text style={s.heroSmall}>ZYLD STORE</Text>
         <Text style={s.heroTitle}>Publish. Share.{'\n'}Download.</Text>
+        <Text style={s.heroSub}>Your APKs, one clean link.</Text>
       </LinearGradient>
       {apps.length > 0 && <Text style={s.section}>Latest apps</Text>}
     </View>
@@ -153,10 +168,10 @@ function List({ mine, user, admin, open }) {
         keyExtractor={(a) => a.id}
         contentContainerStyle={{ padding: 16, paddingTop: 6 }}
         ListHeaderComponent={header}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={load} tintColor={C.gold} colors={[C.gold]} progressBackgroundColor={C.card} />}
+        refreshControl={<RefreshControl refreshing={loading} onRefresh={load} tintColor={C.gold} colors={[C.gold]} progressBackgroundColor={C.bg} />}
         ListEmptyComponent={!loading && (
           <View style={{ alignItems: 'center', marginTop: 48 }}>
-            <Ionicons name="cube-outline" size={46} color={C.line} />
+            <Ionicons name="cube-outline" size={46} color={C.dim} />
             <Text style={s.dim}>{mine ? 'You have not uploaded anything yet' : 'No apps found'}</Text>
           </View>
         )}
@@ -211,7 +226,7 @@ function Detail({ app, user, admin, back }) {
 
   return (
     <ScrollView contentContainerStyle={s.page}>
-      <TouchableOpacity onPress={back} style={s.backBtn}><Ionicons name="arrow-back" size={20} color={C.cream} /></TouchableOpacity>
+      <TouchableOpacity onPress={back} style={s.backBtn}><Ionicons name="arrow-back" size={20} color={C.ink} /></TouchableOpacity>
       <View style={{ alignItems: 'center' }}>
         <AppIcon app={a} size={104} />
         <Text style={[s.h1, { textAlign: 'center', marginTop: 14 }]}>{a.name}</Text>
@@ -310,8 +325,8 @@ function Upload({ done }) {
       <Input placeholder="Description" value={description} onChangeText={setDescription} multiline maxLength={1000} />
       <View style={{ flexDirection: 'row', gap: 10 }}>
         {['public', 'private'].map((v) => (
-          <TouchableOpacity key={v} onPress={() => setVisibility(v)} style={[s.choice, visibility === v && { borderColor: C.gold }]}>
-            <Text style={{ color: visibility === v ? C.gold : C.dim, fontWeight: '700' }}>{v === 'public' ? 'Public' : 'Private'}</Text>
+          <TouchableOpacity key={v} onPress={() => setVisibility(v)} style={[s.choice, visibility === v && { borderColor: C.ink, borderWidth: 2 }]}>
+            <Text style={{ color: visibility === v ? C.ink : C.dim, fontWeight: '700' }}>{v === 'public' ? 'Public' : 'Private'}</Text>
           </TouchableOpacity>
         ))}
       </View>
@@ -327,6 +342,10 @@ function Upload({ done }) {
 }
 
 export default function App() {
+  const [fontsLoaded, fontError] = useFonts({
+    PlusJakartaSans_400Regular, PlusJakartaSans_500Medium, PlusJakartaSans_600SemiBold,
+    PlusJakartaSans_700Bold, PlusJakartaSans_800ExtraBold,
+  });
   const [tab, setTab] = useState('store');
   const [user, setUser] = useState(null);
   const [admin, setAdmin] = useState(false);
@@ -353,6 +372,8 @@ export default function App() {
     return () => sub.remove();
   }, [detail, tab]);
 
+  if (!fontsLoaded && !fontError) return <View style={s.root} />;
+
   let screen;
   if (detail) screen = <Detail key={detail.id} app={detail} user={user} admin={admin} back={() => setDetail(null)} />;
   else if (tab === 'store') screen = <List key="store" user={user} admin={admin} open={setDetail} />;
@@ -367,19 +388,19 @@ export default function App() {
 
   return (
     <KeyboardAvoidingView style={s.root} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-      <StatusBar style="light" />
+      <StatusBar style="dark" />
       <View style={s.header}>
-        <Image source={require('./logo.png')} style={{ width: 30, height: 30 }} />
+        <View style={s.logoBox}><Image source={require('./logo.png')} style={{ width: 24, height: 24 }} /></View>
         <Text style={s.brand}>ZYLD</Text>
       </View>
       <View style={{ flex: 1 }}>{screen}</View>
       <View style={s.tabs}>
         {[['store', 'Store', 'storefront'], ['upload', 'Publish', 'add-circle'], ['mine', 'My Apps', 'grid']].map(([k, label, icon]) => (
           <TouchableOpacity key={k} style={s.tab} onPress={() => { setDetail(null); setTab(k); }}>
-            <View style={[s.tabIcon, tab === k && { backgroundColor: '#2C2616' }]}>
+            <View style={[s.tabIcon, tab === k && { backgroundColor: C.goldSoft }]}>
               <Ionicons name={tab === k ? icon : `${icon}-outline`} size={22} color={tab === k ? C.gold : C.dim} />
             </View>
-            <Text style={{ color: tab === k ? C.gold : C.dim, fontSize: 11, fontWeight: '700' }}>{label}</Text>
+            <Text style={{ color: tab === k ? C.ink : C.dim, fontSize: 11, fontWeight: '700' }}>{label}</Text>
           </TouchableOpacity>
         ))}
       </View>
@@ -391,34 +412,36 @@ const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.bg, paddingTop: RNStatusBar.currentHeight || 44 },
   center: { alignItems: 'center', justifyContent: 'center' },
   header: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 18, paddingVertical: 12 },
-  brand: { color: C.cream, fontSize: 21, fontWeight: '900', letterSpacing: 5 },
-  page: { padding: 18, paddingBottom: 48 },
-  h1: { color: C.cream, fontSize: 26, fontWeight: '800', marginVertical: 6 },
-  section: { color: C.cream, fontSize: 17, fontWeight: '800', marginTop: 20, marginBottom: 10 },
-  title: { color: C.cream, fontSize: 16, fontWeight: '700' },
-  body: { color: '#C9C6BC', lineHeight: 22 },
-  dim: { color: C.dim, marginTop: 3 },
-  meta: { color: C.dim, fontSize: 12, marginTop: 4 },
-  search: { flexDirection: 'row', alignItems: 'center', gap: 10, marginHorizontal: 16, paddingHorizontal: 16, borderRadius: 28, backgroundColor: C.card },
-  searchInput: { flex: 1, color: C.cream, paddingVertical: 12 },
-  hero: { borderRadius: 24, padding: 22, marginTop: 8, borderWidth: 1, borderColor: '#4A3E1E' },
-  heroSmall: { color: C.gold, fontSize: 11, fontWeight: '800', letterSpacing: 2 },
-  heroTitle: { color: C.cream, fontSize: 28, fontWeight: '900', lineHeight: 34, marginTop: 8 },
-  card: { flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: C.card, borderRadius: 20, padding: 14, marginBottom: 12 },
-  pill: { backgroundColor: '#2C2616', borderRadius: 20, paddingHorizontal: 16, paddingVertical: 7 },
-  pillText: { color: C.gold, fontSize: 12, fontWeight: '800' },
-  backBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: C.card, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
-  stats: { flexDirection: 'row', backgroundColor: C.card, borderRadius: 18, paddingVertical: 14, marginTop: 20, marginBottom: 4 },
-  input: { backgroundColor: C.card, borderWidth: 1, borderColor: C.line, borderRadius: 16, color: C.cream, padding: 14, marginTop: 12 },
-  btn: { borderRadius: 16, padding: 15, alignItems: 'center' },
+  logoBox: { width: 38, height: 38, borderRadius: 11, backgroundColor: C.ink, alignItems: 'center', justifyContent: 'center' },
+  brand: { color: C.ink, fontSize: 20, fontWeight: '800', letterSpacing: 3 },
+  page: { padding: 20, paddingBottom: 48 },
+  h1: { color: C.ink, fontSize: 25, fontWeight: '800', marginVertical: 6 },
+  section: { color: C.ink, fontSize: 18, fontWeight: '800', marginTop: 24, marginBottom: 6 },
+  title: { color: C.ink, fontSize: 15, fontWeight: '700' },
+  body: { color: C.body, lineHeight: 23 },
+  dim: { color: C.dim, marginTop: 2, fontSize: 13 },
+  meta: { color: C.dim, fontSize: 12, marginTop: 3, fontWeight: '500' },
+  search: { flexDirection: 'row', alignItems: 'center', gap: 10, marginHorizontal: 16, paddingHorizontal: 16, borderRadius: 14, backgroundColor: C.soft },
+  searchInput: { flex: 1, color: C.ink, paddingVertical: 12 },
+  hero: { borderRadius: 20, padding: 22, marginTop: 10 },
+  heroSmall: { color: '#E4C25B', fontSize: 11, fontWeight: '700', letterSpacing: 2 },
+  heroTitle: { color: '#FFFFFF', fontSize: 26, fontWeight: '800', lineHeight: 34, marginTop: 8 },
+  heroSub: { color: '#B7BAC4', fontSize: 13, marginTop: 8 },
+  card: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 13, borderBottomWidth: 1, borderColor: C.line },
+  pill: { backgroundColor: C.soft, borderRadius: 20, paddingHorizontal: 18, paddingVertical: 7 },
+  pillText: { color: C.ink, fontSize: 12, fontWeight: '800' },
+  backBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: C.soft, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
+  stats: { flexDirection: 'row', borderTopWidth: 1, borderBottomWidth: 1, borderColor: C.line, paddingVertical: 14, marginTop: 20, marginBottom: 4 },
+  input: { backgroundColor: C.soft, borderRadius: 14, color: C.ink, padding: 14, marginTop: 12 },
+  btn: { borderRadius: 14, padding: 15, alignItems: 'center' },
   btnRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  ghost: { backgroundColor: C.card, borderWidth: 1, borderColor: C.line },
-  iconDrop: { width: 104, height: 104, borderRadius: 27, borderWidth: 1.5, borderStyle: 'dashed', borderColor: '#6B5A28', alignItems: 'center', justifyContent: 'center' },
-  fileDrop: { alignItems: 'center', gap: 4, padding: 20, marginTop: 8, borderRadius: 20, borderWidth: 1.5, borderStyle: 'dashed', borderColor: '#6B5A28', backgroundColor: C.card },
-  choice: { flex: 1, borderWidth: 1, borderColor: C.line, borderRadius: 16, padding: 13, alignItems: 'center', marginTop: 12, backgroundColor: C.card },
+  ghost: { backgroundColor: C.bg, borderWidth: 1, borderColor: C.line },
+  iconDrop: { width: 104, height: 104, borderRadius: 27, borderWidth: 1.5, borderStyle: 'dashed', borderColor: '#C9CCD4', alignItems: 'center', justifyContent: 'center', backgroundColor: C.soft },
+  fileDrop: { alignItems: 'center', gap: 4, padding: 20, marginTop: 8, borderRadius: 18, borderWidth: 1.5, borderStyle: 'dashed', borderColor: '#C9CCD4', backgroundColor: C.soft },
+  choice: { flex: 1, borderWidth: 1, borderColor: C.line, borderRadius: 14, padding: 13, alignItems: 'center', marginTop: 12 },
   track: { height: 8, borderRadius: 4, backgroundColor: C.line, overflow: 'hidden', marginBottom: 8 },
-  fill: { height: 8, backgroundColor: C.gold },
-  tabs: { flexDirection: 'row', backgroundColor: '#111115', borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingTop: 8, paddingBottom: 18 },
+  fill: { height: 8, backgroundColor: C.ink },
+  tabs: { flexDirection: 'row', backgroundColor: C.bg, borderTopWidth: 1, borderColor: C.line, paddingTop: 8, paddingBottom: 18 },
   tab: { flex: 1, alignItems: 'center', gap: 2 },
   tabIcon: { paddingHorizontal: 18, paddingVertical: 4, borderRadius: 16 },
 });
