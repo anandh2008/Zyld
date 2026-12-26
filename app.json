@@ -1,0 +1,15 @@
+{
+  "expo": {
+    "name": "ZYLD",
+    "slug": "zyld",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./icon.png",
+    "splash": { "image": "./logo.png", "backgroundColor": "#0D0D0F", "resizeMode": "contain" },
+    "android": {
+      "package": "com.anandh.zyld",
+      "versionCode": 1,
+      "adaptiveIcon": { "foregroundImage": "./adaptive.png", "backgroundColor": "#0D0D0F" }
+    }
+  }
+}
