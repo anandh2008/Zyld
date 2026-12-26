@@ -42,6 +42,20 @@ const Text = ({ style, ...p }) => <RNText {...p} style={font(style)} />;
 const TextInput = ({ style, ...p }) => <RNTextInput {...p} style={font(style)} />;
 const mb = (b) => (b / 1048576).toFixed(1) + ' MB';
 const statusOf = (a) => a.visibility === 'private' ? 'Private' : a.hidden ? 'Hidden' : 'Public';
+// version of this ZYLD build; raise it with every new ZYLD release
+const MY_VERSION = '1.1';
+const parts = (v) => String(v || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+const newer = (a, b) => {
+  const x = parts(a), y = parts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  }
+  return false;
+};
+// which version of each app was downloaded on this phone
+const downloads = async () => JSON.parse((await AsyncStorage.getItem('got')) || '{}');
+const remember = async (app) => AsyncStorage.setItem('got', JSON.stringify({ ...(await downloads()), [app.id]: app.version }));
+const hasUpdate = (got, app) => !!got[app.id] && got[app.id] !== app.version;
 const linkOf = (id) => `${WEB_URL}/?id=${id}`;
 
 async function api(body) {
@@ -62,6 +76,48 @@ async function pickIcon() {
   const out = await ImageManipulator.manipulateAsync(r.assets[0].uri, [{ resize: { width: 192, height: 192 } }],
     { compress: 0.85, format: ImageManipulator.SaveFormat.WEBP, base64: true });
   return `data:image/webp;base64,${out.base64}`;
+}
+
+async function pickShots(room) {
+  const r = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsMultipleSelection: true, selectionLimit: room, quality: 1 });
+  if (r.canceled) return [];
+  const out = [];
+  for (const a of r.assets.slice(0, room)) {
+    const small = await ImageManipulator.manipulateAsync(a.uri, [{ resize: { width: 540 } }],
+      { compress: 0.7, format: ImageManipulator.SaveFormat.WEBP, base64: true });
+    out.push(`data:image/webp;base64,${small.base64}`);
+  }
+  return out;
+}
+
+async function saveShots(appId, images) {
+  if (!images.length) return;
+  const { error } = await supabase.from('app_shots').insert(images.map((image, position) => ({ app_id: appId, position, image })));
+  if (error) throw error;
+}
+
+function Shots({ images, onChange, disabled }) {
+  return (
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10, paddingVertical: 8 }}>
+      {images.map((uri, i) => (
+        <View key={i}>
+          <Image source={{ uri }} style={s.shot} resizeMode="cover" />
+          {onChange && (
+            <TouchableOpacity disabled={disabled} style={s.shotRemove} onPress={() => onChange(images.filter((_, n) => n !== i))}>
+              <Ionicons name="close" size={16} color="#FFFFFF" />
+            </TouchableOpacity>
+          )}
+        </View>
+      ))}
+      {onChange && images.length < 4 && (
+        <TouchableOpacity disabled={disabled} style={[s.shot, s.shotAdd]}
+          onPress={() => pickShots(4 - images.length).then((more) => onChange([...images, ...more])).catch(oops)}>
+          <Ionicons name="add" size={28} color={C.gold} />
+          <Text style={s.meta}>Screenshot</Text>
+        </TouchableOpacity>
+      )}
+    </ScrollView>
+  );
 }
 
 function AppIcon({ app, size = 56 }) {
@@ -140,6 +196,48 @@ function Auth() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  // forgot password: null, then 'ask' for the email, then 'code'
+  const [reset, setReset] = useState(null);
+  const [code, setCode] = useState('');
+
+  async function sendCode() {
+    if (!email.trim()) return oops(new Error('Enter your email'));
+    setBusy(true);
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim());
+    setBusy(false);
+    if (error) return oops(error);
+    setPassword('');
+    setReset('code');
+  }
+
+  async function changePassword() {
+    if (!code.trim()) return oops(new Error('Enter the code from your email'));
+    if (password.length < 6) return oops(new Error('New password needs 6 or more characters'));
+    setBusy(true);
+    let { error } = await supabase.auth.verifyOtp({ email: email.trim(), token: code.trim(), type: 'recovery' });
+    if (!error) ({ error } = await supabase.auth.updateUser({ password }));
+    setBusy(false);
+    if (error) return oops(error);
+    Alert.alert('ZYLD', 'Password changed.');
+  }
+
+  if (reset) return (
+    <ScrollView contentContainerStyle={s.authPage} keyboardShouldPersistTaps="handled">
+      <Text style={[s.h1, { textAlign: 'center' }]}>Reset password</Text>
+      <Text style={[s.dim, { textAlign: 'center', marginBottom: 8 }]}>{reset === 'ask' ? 'We will email you a code' : `Enter the code sent to ${email.trim()}`}</Text>
+      {reset === 'ask'
+        ? <>
+          <Input placeholder="Email" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" />
+          <Btn title={busy ? 'Please wait…' : 'Send code'} onPress={sendCode} disabled={busy} />
+        </>
+        : <>
+          <Input placeholder="Code from email" value={code} onChangeText={setCode} keyboardType="number-pad" maxLength={10} />
+          <Input placeholder="New password" value={password} onChangeText={setPassword} secureTextEntry />
+          <Btn title={busy ? 'Please wait…' : 'Change password'} onPress={changePassword} disabled={busy} />
+        </>}
+      <Btn kind="ghost" title="Back to login" onPress={() => { setReset(null); setCode(''); setPassword(''); }} />
+    </ScrollView>
+  );
 
   async function go() {
     if (signup && !name.trim()) return oops(new Error('Enter your name'));
@@ -163,6 +261,9 @@ function Auth() {
       <Input placeholder="Email" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" />
       <Input placeholder="Password (6+ characters)" value={password} onChangeText={setPassword} secureTextEntry />
       <Btn title={busy ? 'Please wait…' : signup ? 'Sign up' : 'Login'} onPress={go} disabled={busy} />
+      {!signup && <TouchableOpacity onPress={() => setReset('ask')} style={{ alignSelf: 'center', padding: 10, marginTop: 6 }}>
+        <Text style={{ color: C.gold, fontWeight: '700' }}>Forgot password?</Text>
+      </TouchableOpacity>}
       <Btn kind="ghost" title={signup ? 'I already have an account' : 'New here? Create account'} onPress={() => setSignup(!signup)} />
     </ScrollView>
   );
@@ -172,9 +273,11 @@ function List({ all, open }) {
   const [apps, setApps] = useState([]);
   const [q, setQ] = useState('');
   const [loading, setLoading] = useState(true);
+  const [got, setGot] = useState({});
 
   const load = useCallback(async () => {
     setLoading(true);
+    downloads().then(setGot).catch(() => {});
     let query = supabase.from('apps').select('*').eq('status', 'ready').order('created_at', { ascending: false }).limit(100);
     if (!all) query = query.eq('visibility', 'public').eq('hidden', false);
     if (q.trim()) query = query.ilike('name', `%${q.trim()}%`);
@@ -224,7 +327,7 @@ function List({ all, open }) {
               <Text style={s.dim} numberOfLines={1}>{item.developer}</Text>
               <Text style={s.meta}>{all && item.paid ? 'Paid · ' : ''}{mb(item.size_bytes)} · {item.downloads} download{item.downloads === 1 ? '' : 's'}</Text>
             </View>
-            <View style={s.pill}><Text style={s.pillText}>{all ? statusOf(item) : item.paid ? 'Paid' : 'Get'}</Text></View>
+            <View style={s.pill}><Text style={s.pillText}>{all ? statusOf(item) : hasUpdate(got, item) ? 'Update' : item.paid ? 'Paid' : 'Get'}</Text></View>
           </TouchableOpacity>
         )}
       />
@@ -242,6 +345,29 @@ function Edit({ app, done, back }) {
   const [file, setFile] = useState(null);
   const [progress, setProgress] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [whatsNew, setWhatsNew] = useState(app.whats_new || '');
+  // null until the saved screenshots are loaded, so they are never wiped by mistake
+  const [shots, setShots] = useState(null);
+  const saved = useRef([]);
+
+  useEffect(() => {
+    supabase.from('app_shots').select('id, image').eq('app_id', app.id).order('position').then(({ data, error }) => {
+      if (error) return oops(error);
+      saved.current = data;
+      setShots(data.map((d) => d.image));
+    });
+  }, [app.id]);
+
+  async function updateShots() {
+    if (!shots || JSON.stringify(shots) === JSON.stringify(saved.current.map((d) => d.image))) return;
+    // add the new set first, then drop the old rows
+    await saveShots(app.id, shots);
+    const ids = saved.current.map((d) => d.id);
+    if (ids.length) {
+      const { error } = await supabase.from('app_shots').delete().in('id', ids);
+      if (error) throw error;
+    }
+  }
 
   async function save() {
     if (!name.trim()) return oops(new Error('Enter the app name'));
@@ -257,7 +383,8 @@ function Edit({ app, done, back }) {
         await api({ action: 'replace_finish', id: app.id });
         size_bytes = file.size;
       }
-      const changes = { name: name.trim(), version: version.trim(), description: description.trim(), icon, paid, visibility };
+      await updateShots();
+      const changes = { name: name.trim(), version: version.trim(), description: description.trim(), whats_new: whatsNew.trim(), icon, paid, visibility };
       const { error } = await supabase.from('apps').update(changes).eq('id', app.id);
       if (error) throw error;
       Alert.alert('ZYLD', file ? 'New version is live. The share link is the same.' : 'Changes saved.');
@@ -285,6 +412,10 @@ function Edit({ app, done, back }) {
       <Input value={version} onChangeText={setVersion} maxLength={20} />
       <Text style={s.label}>Description</Text>
       <Input value={description} onChangeText={setDescription} multiline maxLength={1000} />
+      <Text style={s.label}>What's new in this version</Text>
+      <Input value={whatsNew} onChangeText={setWhatsNew} multiline maxLength={500} />
+      <Text style={s.label}>Screenshots (up to 4)</Text>
+      {shots ? <Shots images={shots} onChange={setShots} disabled={busy} /> : <Text style={s.dim}>Loading…</Text>}
       <Text style={s.label}>New version APK (optional)</Text>
       <TouchableOpacity style={s.fileDrop} disabled={busy} onPress={() => pickApk().then((f) => f && setFile(f)).catch(oops)}>
         <Ionicons name={file ? 'checkmark-circle' : 'cloud-upload-outline'} size={28} color={C.gold} />
@@ -309,6 +440,14 @@ function Detail({ app, admin, back }) {
   const [message, setMessage] = useState('');
   const run = async (fn) => { setBusy(true); try { await fn(); } catch (e) { oops(e); } setBusy(false); };
   const locked = a.paid && !admin;
+  const [shots, setShots] = useState([]);
+  const [got, setGot] = useState({});
+  useEffect(() => { downloads().then(setGot).catch(() => {}); }, []);
+  useEffect(() => {
+    if (editing) return;
+    supabase.from('app_shots').select('image').eq('app_id', app.id).order('position')
+      .then(({ data }) => setShots((data || []).map((d) => d.image)));
+  }, [app.id, editing]);
 
   const loadRequest = useCallback(async () => {
     const { data: auth } = await supabase.auth.getSession();
@@ -319,7 +458,12 @@ function Detail({ app, admin, back }) {
   }, [app.id]);
   useEffect(() => { if (locked) loadRequest(); }, [locked, loadRequest]);
 
-  const download = () => run(async () => { const { url } = await api({ action: 'download', id: a.id }); await Linking.openURL(url); });
+  const download = () => run(async () => {
+    const { url } = await api({ action: 'download', id: a.id });
+    await Linking.openURL(url);
+    await remember(a);
+    setGot(await downloads());
+  });
   const send = () => run(async () => {
     const { error } = await supabase.from('requests').insert({ app_id: a.id, phone: phone.trim(), message: message.trim() });
     if (error && error.code !== '23505') throw error;
@@ -351,8 +495,10 @@ function Detail({ app, admin, back }) {
           </View>
         ))}
       </View>
+      {shots.length > 0 && <Shots images={shots} />}
+      {!!a.whats_new && <View><Text style={s.section}>What's new in {a.version}</Text><Text style={s.body}>{a.whats_new}</Text></View>}
       {!!a.description && <View><Text style={s.section}>About this app</Text><Text style={s.body}>{a.description}</Text></View>}
-      {canDownload && <Btn icon="download-outline" title={busy ? 'Please wait…' : 'Download APK'} onPress={download} disabled={busy} />}
+      {canDownload && <Btn icon="download-outline" title={busy ? 'Please wait…' : hasUpdate(got, a) ? `Update to ${a.version}` : 'Download APK'} onPress={download} disabled={busy} />}
       {!canDownload && request === null && !asking && <Btn icon="chatbubble-ellipses-outline" title="Contact Admin" onPress={() => setAsking(true)} />}
       {!canDownload && request === null && asking && <View>
         <Input placeholder="Your phone number (optional)" value={phone} onChangeText={setPhone} keyboardType="phone-pad" maxLength={20} />
@@ -436,6 +582,7 @@ function Upload({ done }) {
   const [description, setDescription] = useState('');
   const [visibility, setVisibility] = useState('public');
   const [paid, setPaid] = useState(false);
+  const [shots, setShots] = useState([]);
   const [progress, setProgress] = useState(null);
 
   async function pick() {
@@ -458,6 +605,7 @@ function Upload({ done }) {
       id = start.id;
       const saved = await supabase.from('apps').update({ icon }).eq('id', id);
       if (saved.error) throw saved.error;
+      await saveShots(id, shots);
       await sendApk(start.uploadUrl, file, setProgress);
       await api({ action: 'finish', id });
       Alert.alert('ZYLD', visibility === 'public' ? 'Published. It is now in the store.' : 'Saved as private.');
@@ -488,6 +636,8 @@ function Upload({ done }) {
       <Input placeholder="App name" value={name} onChangeText={setName} maxLength={60} />
       <Input placeholder="Version" value={version} onChangeText={setVersion} maxLength={20} />
       <Input placeholder="Description" value={description} onChangeText={setDescription} multiline maxLength={1000} />
+      <Text style={s.label}>Screenshots (optional, up to 4)</Text>
+      <Shots images={shots} onChange={setShots} disabled={busy} />
       <Choice options={PRICE} value={paid} onChange={setPaid} />
       <Text style={s.dim}>{paid ? 'Users contact you; you allow the download.' : 'Anyone can download it free.'}</Text>
       <Choice options={SEEN} value={visibility} onChange={setVisibility} />
@@ -510,6 +660,15 @@ export default function App() {
   const [detail, setDetail] = useState(null);
   const [waiting, setWaiting] = useState(0);
   const told = useRef(0);
+  const [update, setUpdate] = useState(null);
+
+  useEffect(() => {
+    setUpdate(null);
+    if (!user) return;
+    supabase.from('apps').select('*').ilike('name', 'zyld').eq('status', 'ready').eq('visibility', 'public')
+      .order('created_at', { ascending: false }).limit(1)
+      .then(({ data }) => { if (data?.[0] && newer(data[0].version, MY_VERSION)) setUpdate(data[0]); });
+  }, [user]);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setUser(data.session?.user ?? null));
@@ -588,6 +747,12 @@ export default function App() {
           </TouchableOpacity>
         )}
       </View>
+      {!!update && !!user && !detail && tab === 'store' && (
+        <TouchableOpacity style={s.banner} onPress={() => setDetail(update)}>
+          <Ionicons name="arrow-up-circle" size={20} color={C.gold} />
+          <Text style={[s.noticeText, { flex: 1, textAlign: 'left' }]}>ZYLD {update.version} is available. Tap to update.</Text>
+        </TouchableOpacity>
+      )}
       <View style={{ flex: 1 }}>{screen}</View>
       {admin && !keyboard && <View style={s.tabs}>
         {[['store', 'Store', 'storefront'], ['upload', 'Publish', 'add-circle'], ['manage', 'Manage', 'grid'], ['requests', waiting ? `Requests (${waiting})` : 'Requests', 'chatbubbles']].map(([k, label, icon]) => (
@@ -638,6 +803,10 @@ const s = StyleSheet.create({
   choice: { flex: 1, borderWidth: 1, borderColor: C.line, borderRadius: 14, padding: 13, alignItems: 'center', marginTop: 12 },
   track: { height: 8, borderRadius: 4, backgroundColor: C.line, overflow: 'hidden', marginBottom: 8 },
   fill: { height: 8, backgroundColor: C.ink },
+  shot: { width: 140, height: 290, borderRadius: 14, backgroundColor: C.soft },
+  shotAdd: { alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderStyle: 'dashed', borderColor: '#C9CCD4' },
+  shotRemove: { position: 'absolute', top: 6, right: 6, width: 26, height: 26, borderRadius: 13, backgroundColor: 'rgba(0,0,0,0.65)', alignItems: 'center', justifyContent: 'center' },
+  banner: { flexDirection: 'row', alignItems: 'center', gap: 10, marginHorizontal: 16, marginBottom: 10, padding: 12, borderRadius: 14, backgroundColor: C.goldSoft },
   label: { color: C.dim, fontSize: 12, fontWeight: '700', marginTop: 14, marginBottom: -6 },
   request: { borderWidth: 1, borderColor: C.line, borderRadius: 18, padding: 14, marginTop: 12 },
   notice: { backgroundColor: C.goldSoft, borderRadius: 14, padding: 14, marginTop: 16 },
