@@ -13,7 +13,7 @@ import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Alert, BackHandler, FlatList, Image, KeyboardAvoidingView, Linking, Platform,
   RefreshControl, ScrollView, Share, StatusBar as RNStatusBar, StyleSheet, Text as RNText, TextInput as RNTextInput,
@@ -41,7 +41,7 @@ const font = (style) => {
 const Text = ({ style, ...p }) => <RNText {...p} style={font(style)} />;
 const TextInput = ({ style, ...p }) => <RNTextInput {...p} style={font(style)} />;
 const mb = (b) => (b / 1048576).toFixed(1) + ' MB';
-const statusOf = (a) => a.approval === 'pending' ? 'Pending' : a.approval === 'rejected' ? 'Rejected' : a.visibility === 'private' ? 'Private' : a.hidden ? 'Hidden' : 'Public';
+const statusOf = (a) => a.visibility === 'private' ? 'Private' : a.hidden ? 'Hidden' : 'Public';
 const linkOf = (id) => `${WEB_URL}/?id=${id}`;
 
 async function api(body) {
@@ -92,40 +92,35 @@ function Btn({ title, onPress, kind, disabled, icon }) {
 }
 const Input = (p) => <TextInput placeholderTextColor={C.dim} {...p} style={[s.input, p.multiline && { height: 100, textAlignVertical: 'top' }]} />;
 
-function Auth() {
-  const [signup, setSignup] = useState(false);
-  const [name, setName] = useState('');
+function Auth({ done }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
 
   async function go() {
-    if (signup && !name.trim()) return oops(new Error('Enter your name'));
     setBusy(true);
-    const creds = { email: email.trim(), password };
-    const { data, error } = signup
-      ? await supabase.auth.signUp({ ...creds, options: { data: { name: name.trim() } } })
-      : await supabase.auth.signInWithPassword(creds);
+    const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    if (error) { setBusy(false); return oops(error); }
+    const { data: row } = await supabase.from('admins').select('user_id').eq('user_id', data.user.id).maybeSingle();
+    if (!row) await supabase.auth.signOut();
     setBusy(false);
-    if (error) return oops(error);
-    if (signup && !data.session) Alert.alert('ZYLD', 'Check your email to confirm, then login.');
+    if (!row) return oops(new Error('This login is for the ZYLD admin only'));
+    done();
   }
 
   return (
     <ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled">
-      <Text style={s.h1}>{signup ? 'Create account' : 'Login'}</Text>
-      <Text style={s.dim}>Login to upload and manage your APKs</Text>
-      <Text style={s.meta}>The ZYLD admin can see your name, email and all uploads, including private ones.</Text>
-      {signup && <Input placeholder="Your name" value={name} onChangeText={setName} />}
+      <TouchableOpacity onPress={done} style={s.backBtn}><Ionicons name="arrow-back" size={20} color={C.ink} /></TouchableOpacity>
+      <Text style={s.h1}>Admin login</Text>
+      <Text style={s.dim}>Only the ZYLD admin can publish apps.</Text>
       <Input placeholder="Email" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" />
-      <Input placeholder="Password (6+ characters)" value={password} onChangeText={setPassword} secureTextEntry />
-      <Btn title={busy ? 'Please wait…' : signup ? 'Sign up' : 'Login'} onPress={go} disabled={busy} />
-      <Btn kind="ghost" title={signup ? 'I already have an account' : 'New here? Create account'} onPress={() => setSignup(!signup)} />
+      <Input placeholder="Password" value={password} onChangeText={setPassword} secureTextEntry />
+      <Btn title={busy ? 'Please wait…' : 'Login'} onPress={go} disabled={busy} />
     </ScrollView>
   );
 }
 
-function List({ mine, review, all, user, open }) {
+function List({ all, open }) {
   const [apps, setApps] = useState([]);
   const [q, setQ] = useState('');
   const [loading, setLoading] = useState(true);
@@ -133,33 +128,26 @@ function List({ mine, review, all, user, open }) {
   const load = useCallback(async () => {
     setLoading(true);
     let query = supabase.from('apps').select('*').eq('status', 'ready').order('created_at', { ascending: false }).limit(100);
-    if (mine) query = query.eq('owner', user.id);
-    else if (review) query = query.eq('hidden', true).neq('approval', 'rejected');
-    else if (!all) query = query.eq('visibility', 'public').eq('hidden', false);
+    if (!all) query = query.eq('visibility', 'public').eq('hidden', false);
     if (q.trim()) query = query.ilike('name', `%${q.trim()}%`);
     const { data, error } = await query;
     setLoading(false);
     if (error) return oops(error);
-    if (!review && !all) return setApps(data);
-    // owner name and email: the server returns these to the admin only
-    const owners = await supabase.rpc('admin_owners');
-    if (owners.error) return oops(owners.error);
-    const byId = Object.fromEntries(owners.data.map((o) => [o.user_id, o]));
-    setApps(data.map((a) => ({ ...a, ownerName: byId[a.owner]?.name, ownerEmail: byId[a.owner]?.email })));
-  }, [mine, review, all, user, q]);
+    setApps(data);
+  }, [all, q]);
 
   useEffect(() => { const t = setTimeout(load, 300); return () => clearTimeout(t); }, [load]);
 
-  const header = all ? <Text style={s.section}>All apps ({apps.length})</Text> : review ? <Text style={s.section}>Waiting for review ({apps.length})</Text> : !mine && !q.trim() ? (
+  const header = all ? <Text style={s.section}>Your apps ({apps.length})</Text> : !q.trim() ? (
     <View>
       <LinearGradient colors={['#1B1D24', '#111318']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.hero}>
         <Text style={s.heroSmall}>ZYLD STORE</Text>
-        <Text style={s.heroTitle}>Publish. Share.{'\n'}Download.</Text>
-        <Text style={s.heroSub}>Your APKs, one clean link.</Text>
+        <Text style={s.heroTitle}>Official apps{'\n'}from ZYLD.</Text>
+        <Text style={s.heroSub}>Built by us. Download here.</Text>
       </LinearGradient>
-      {apps.length > 0 && <Text style={s.section}>Latest apps</Text>}
+      {apps.length > 0 && <Text style={s.section}>Our apps</Text>}
     </View>
-  ) : mine && apps.length > 0 ? <Text style={s.section}>Your uploads ({apps.length})</Text> : null;
+  ) : null;
 
   return (
     <View style={{ flex: 1 }}>
@@ -177,7 +165,7 @@ function List({ mine, review, all, user, open }) {
         ListEmptyComponent={!loading && (
           <View style={{ alignItems: 'center', marginTop: 48 }}>
             <Ionicons name="cube-outline" size={46} color={C.dim} />
-            <Text style={s.dim}>{mine ? 'You have not uploaded anything yet' : review ? 'Nothing to review' : 'No apps found'}</Text>
+            <Text style={s.dim}>No apps yet</Text>
           </View>
         )}
         renderItem={({ item }) => (
@@ -185,13 +173,10 @@ function List({ mine, review, all, user, open }) {
             <AppIcon app={item} />
             <View style={{ flex: 1 }}>
               <Text style={s.title} numberOfLines={1}>{item.name}</Text>
-              <Text style={s.dim} numberOfLines={1}>{item.ownerName || item.developer}</Text>
-              {!!item.ownerEmail && <Text style={s.meta} numberOfLines={1}>{item.ownerEmail}</Text>}
+              <Text style={s.dim} numberOfLines={1}>{item.developer}</Text>
               <Text style={s.meta}>{mb(item.size_bytes)} · {item.downloads} downloads</Text>
             </View>
-            <View style={s.pill}>
-              <Text style={s.pillText}>{mine || all ? statusOf(item) : review ? (item.approval === 'pending' ? 'Review' : 'Reported') : 'Get'}</Text>
-            </View>
+            <View style={s.pill}><Text style={s.pillText}>{all ? statusOf(item) : 'Get'}</Text></View>
           </TouchableOpacity>
         )}
       />
@@ -199,10 +184,9 @@ function List({ mine, review, all, user, open }) {
   );
 }
 
-function Detail({ app, user, admin, back }) {
+function Detail({ app, admin, back }) {
   const [a, setA] = useState(app);
   const [busy, setBusy] = useState(false);
-  const mine = user && a.owner === user.id;
   const run = async (fn) => { setBusy(true); try { await fn(); } catch (e) { oops(e); } setBusy(false); };
 
   const changeIcon = () => run(async () => {
@@ -210,33 +194,19 @@ function Detail({ app, user, admin, back }) {
     if (!icon) return;
     const { error } = await supabase.from('apps').update({ icon }).eq('id', a.id);
     if (error) throw error;
-    setA(admin ? { ...a, icon } : { ...a, icon, approval: 'pending', hidden: true });
+    setA({ ...a, icon });
   });
   const download = () => run(async () => { const { url } = await api({ action: 'download', id: a.id }); await Linking.openURL(url); });
-  const review = (approve) => run(async () => {
-    const { error } = await supabase.rpc('review_app', { p_id: a.id, p_approve: approve });
-    if (error) throw error;
-    Alert.alert('ZYLD', approve ? 'Approved. It is now in the store.' : 'Rejected.');
-    back();
-  });
   const toggle = () => run(async () => {
     const visibility = a.visibility === 'public' ? 'private' : 'public';
     const { error } = await supabase.from('apps').update({ visibility }).eq('id', a.id);
     if (error) throw error;
     setA({ ...a, visibility });
-    if (visibility === 'public' && a.approval !== 'approved') Alert.alert('ZYLD', 'It will appear in the store after admin approval.');
   });
   const remove = () => Alert.alert('Delete app?', a.name, [
     { text: 'Cancel', style: 'cancel' },
     { text: 'Delete', style: 'destructive', onPress: () => run(async () => { await api({ action: 'delete', id: a.id }); back(); }) },
   ]);
-  const report = () => run(async () => {
-    if (!user) throw new Error('Login to report an app');
-    const { error } = await supabase.from('reports').insert({ app_id: a.id });
-    if (error && error.code !== '23505') throw error;
-    Alert.alert('ZYLD', 'Report sent. Thank you.');
-  });
-
   return (
     <ScrollView contentContainerStyle={s.page}>
       <TouchableOpacity onPress={back} style={s.backBtn}><Ionicons name="arrow-back" size={20} color={C.ink} /></TouchableOpacity>
@@ -245,13 +215,6 @@ function Detail({ app, user, admin, back }) {
         <Text style={[s.h1, { textAlign: 'center', marginTop: 14 }]}>{a.name}</Text>
         <Text style={{ color: C.gold, fontWeight: '600' }}>{a.developer}</Text>
       </View>
-      {!!a.ownerEmail && (
-        <View style={s.notice}>
-          <Text style={s.title}>Uploaded by {a.ownerName}</Text>
-          <Text style={s.dim} selectable>{a.ownerEmail}</Text>
-          <Text style={s.meta}>{a.visibility === 'private' ? 'Private' : 'Public'} · {statusOf(a)}</Text>
-        </View>
-      )}
       <View style={s.stats}>
         {[[a.downloads, 'Downloads'], [mb(a.size_bytes), 'Size'], [a.version, 'Version']].map(([v, label]) => (
           <View key={label} style={{ flex: 1, alignItems: 'center' }}>
@@ -261,24 +224,18 @@ function Detail({ app, user, admin, back }) {
         ))}
       </View>
       {!!a.description && <View><Text style={s.section}>About this app</Text><Text style={s.body}>{a.description}</Text></View>}
-      {a.approval !== 'approved' && (
-        <View style={s.notice}><Text style={s.noticeText}>{a.approval === 'pending' ? 'Pending: waiting for admin approval' : 'Rejected by admin. It is not published.'}</Text></View>
-      )}
-      {admin && a.hidden && a.approval !== 'rejected' && <>
-        <Btn icon="checkmark-circle-outline" title="Approve" onPress={() => review(true)} disabled={busy} />
-        <Btn kind="danger" icon="close-circle-outline" title="Reject" onPress={() => review(false)} disabled={busy} />
-      </>}
-      {(admin || a.approval === 'approved') && <Btn icon="download-outline" title={busy ? 'Please wait…' : 'Download APK'} onPress={download} disabled={busy} />}
-      {a.visibility === 'public' && a.approval === 'approved' && <>
+      <Btn icon="download-outline" title={busy ? 'Please wait…' : 'Download APK'} onPress={download} disabled={busy} />
+      {a.visibility === 'public' && <>
         <Btn kind="ghost" icon="share-social-outline" title="Share link" onPress={() => Share.share({ message: `${a.name} - ${linkOf(a.id)}` })} />
         <Btn kind="ghost" icon="link-outline" title="Copy link" onPress={async () => { await Clipboard.setStringAsync(linkOf(a.id)); Alert.alert('ZYLD', 'Link copied'); }} />
       </>}
-      {a.visibility === 'private' && <Text style={s.dim}>Private: only you and the ZYLD admin can see this.</Text>}
-      {mine && <Btn kind="ghost" icon="image-outline" title="Change app icon" onPress={changeIcon} disabled={busy} />}
-      {mine && <Btn kind="ghost" title={a.visibility === 'public' ? 'Make private' : 'Make public'} onPress={toggle} disabled={busy} />}
-      {(mine || admin) && <Btn kind="danger" title="Delete" onPress={remove} disabled={busy} />}
-      {!mine && <Btn kind="ghost" title="Report this app" onPress={report} disabled={busy} />}
-      <Text style={[s.dim, { marginTop: 16, fontSize: 12 }]}>ZYLD does not scan APKs for viruses. Install only apps from people you trust.</Text>
+      {admin && <>
+        {a.visibility === 'private' && <Text style={s.dim}>Private: only you can see this.</Text>}
+        <Btn kind="ghost" icon="image-outline" title="Change app icon" onPress={changeIcon} disabled={busy} />
+        <Btn kind="ghost" title={a.visibility === 'public' ? 'Make private' : 'Make public'} onPress={toggle} disabled={busy} />
+        <Btn kind="danger" title="Delete" onPress={remove} disabled={busy} />
+      </>}
+      <Text style={[s.dim, { marginTop: 16, fontSize: 12 }]}>Download ZYLD apps only from this official store.</Text>
     </ScrollView>
   );
 }
@@ -321,7 +278,7 @@ function Upload({ done }) {
       const res = await task.uploadAsync();
       if (res.status !== 200) throw new Error(`Upload failed (${res.status})`);
       await api({ action: 'finish', id });
-      Alert.alert('ZYLD', 'Uploaded! Status: Pending until admin approval.');
+      Alert.alert('ZYLD', visibility === 'public' ? 'Published. It is now in the store.' : 'Saved as private.');
       done();
     } catch (e) {
       if (id) await api({ action: 'delete', id }).catch(() => {});
@@ -356,7 +313,7 @@ function Upload({ done }) {
           </TouchableOpacity>
         ))}
       </View>
-      <Text style={s.dim}>{visibility === 'public' ? 'Everyone can see it after admin approval.' : 'Only you and the ZYLD admin can see it. Needs admin approval.'}</Text>
+      <Text style={s.dim}>{visibility === 'public' ? 'Everyone can see and download it.' : 'Only you can see it.'}</Text>
       {busy
         ? <View style={{ marginTop: 20 }}>
             <View style={s.track}><View style={[s.fill, { width: `${Math.round(progress * 100)}%` }]} /></View>
@@ -373,77 +330,50 @@ export default function App() {
     PlusJakartaSans_700Bold, PlusJakartaSans_800ExtraBold,
   });
   const [tab, setTab] = useState('store');
-  const [user, setUser] = useState(null);
   const [admin, setAdmin] = useState(false);
+  const [login, setLogin] = useState(false);
   const [detail, setDetail] = useState(null);
-  const [waiting, setWaiting] = useState(0);
-  const [adminView, setAdminView] = useState('review');
-  const told = useRef(0);
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => setUser(data.session?.user ?? null));
-    const { data } = supabase.auth.onAuthStateChange((_e, session) =>
-      setUser((old) => (old?.id === session?.user?.id ? old : session?.user ?? null)));
-    return () => data.subscription.unsubscribe();
-  }, []);
-
-  useEffect(() => {
-    setAdmin(false);
-    if (user) supabase.from('admins').select('user_id').eq('user_id', user.id).maybeSingle().then(({ data }) => setAdmin(!!data));
-  }, [user]);
-
-  // admin: check for new uploads on open, on screen changes and every 30 seconds
-  useEffect(() => {
-    if (!admin) { setWaiting(0); told.current = 0; return; }
-    const check = async () => {
-      const { count, error } = await supabase.from('apps').select('id', { count: 'exact', head: true })
-        .eq('status', 'ready').eq('hidden', true).neq('approval', 'rejected');
-      if (error) return;
-      if (count > told.current) Alert.alert('Approval needed', `${count} app(s) waiting for your review`, [
-        { text: 'Later' }, { text: 'Review', onPress: () => { setDetail(null); setAdminView('review'); setTab('review'); } },
-      ]);
-      told.current = count;
-      setWaiting(count);
+    let alive = true;
+    const check = async (session) => {
+      if (!session) return alive && setAdmin(false);
+      const { data, error } = await supabase.from('admins').select('user_id').eq('user_id', session.user.id).maybeSingle();
+      if (!alive || error) return;
+      setAdmin(!!data);
+      // old non-admin logins from earlier versions are signed out
+      if (!data) supabase.auth.signOut();
     };
-    check();
-    const timer = setInterval(check, 30000);
-    return () => clearInterval(timer);
-  }, [admin, tab, detail]);
+    supabase.auth.getSession().then(({ data }) => check(data.session));
+    const { data } = supabase.auth.onAuthStateChange((_e, session) => setTimeout(() => check(session), 0));
+    return () => { alive = false; data.subscription.unsubscribe(); };
+  }, []);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (detail) { setDetail(null); return true; }
+      if (login) { setLogin(false); return true; }
       if (tab !== 'store') { setTab('store'); return true; }
       return false;
     });
     return () => sub.remove();
-  }, [detail, tab]);
+  }, [detail, login, tab]);
 
   if (!fontsLoaded && !fontError) return <View style={s.root} />;
 
   let screen;
-  if (detail) screen = <Detail key={detail.id} app={detail} user={user} admin={admin} back={() => setDetail(null)} />;
-  else if (tab === 'store') screen = <List key="store" user={user} open={setDetail} />;
-  else if (!user) screen = <Auth />;
-  else if (tab === 'review' && admin) screen = (
+  if (detail) screen = <Detail key={detail.id} app={detail} admin={admin} back={() => setDetail(null)} />;
+  else if (login && !admin) screen = <Auth done={() => setLogin(false)} />;
+  else if (admin && tab === 'upload') screen = <Upload done={() => setTab('manage')} />;
+  else if (admin && tab === 'manage') screen = (
     <View style={{ flex: 1 }}>
-      <View style={{ flexDirection: 'row', gap: 10, paddingHorizontal: 16, marginBottom: 10 }}>
-        {[['review', `Review (${waiting})`], ['all', 'All apps']].map(([k, label]) => (
-          <TouchableOpacity key={k} onPress={() => setAdminView(k)} style={[s.pill, adminView === k && { backgroundColor: C.ink }]}>
-            <Text style={[s.pillText, adminView === k && { color: '#FFFFFF' }]}>{label}</Text>
-          </TouchableOpacity>
-        ))}
+      <List key="manage" all open={setDetail} />
+      <View style={{ paddingHorizontal: 16, paddingBottom: 8 }}>
+        <Btn kind="ghost" title="Logout" onPress={() => { setTab('store'); setLogin(false); supabase.auth.signOut(); }} />
       </View>
-      <List key={adminView} review={adminView === 'review'} all={adminView === 'all'} user={user} open={setDetail} />
     </View>
   );
-  else if (tab === 'upload') screen = <Upload done={() => setTab('mine')} />;
-  else screen = (
-    <View style={{ flex: 1 }}>
-      <List key="mine" mine user={user} open={setDetail} />
-      <View style={{ paddingHorizontal: 16 }}><Btn kind="ghost" title={`Logout (${user.email})`} onPress={() => supabase.auth.signOut()} /></View>
-    </View>
-  );
+  else screen = <List key="store" open={setDetail} />;
 
   return (
     <KeyboardAvoidingView style={s.root} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
@@ -451,10 +381,15 @@ export default function App() {
       <View style={s.header}>
         <View style={s.logoBox}><Image source={require('./logo.png')} style={{ width: 24, height: 24 }} /></View>
         <Text style={s.brand}>ZYLD</Text>
+        {!admin && (
+          <TouchableOpacity style={{ marginLeft: 'auto', padding: 8 }} onPress={() => { setDetail(null); setLogin(true); }}>
+            <Ionicons name="lock-closed-outline" size={18} color={C.dim} />
+          </TouchableOpacity>
+        )}
       </View>
       <View style={{ flex: 1 }}>{screen}</View>
-      <View style={s.tabs}>
-        {[['store', 'Store', 'storefront'], ['upload', 'Publish', 'add-circle'], ['mine', 'My Apps', 'grid'], ...(admin ? [['review', waiting ? `Admin (${waiting})` : 'Admin', 'shield-checkmark']] : [])].map(([k, label, icon]) => (
+      {admin && <View style={s.tabs}>
+        {[['store', 'Store', 'storefront'], ['upload', 'Publish', 'add-circle'], ['manage', 'Manage', 'grid']].map(([k, label, icon]) => (
           <TouchableOpacity key={k} style={s.tab} onPress={() => { setDetail(null); setTab(k); }}>
             <View style={[s.tabIcon, tab === k && { backgroundColor: C.goldSoft }]}>
               <Ionicons name={tab === k ? icon : `${icon}-outline`} size={22} color={tab === k ? C.gold : C.dim} />
@@ -462,7 +397,7 @@ export default function App() {
             <Text style={{ color: tab === k ? C.ink : C.dim, fontSize: 11, fontWeight: '700' }}>{label}</Text>
           </TouchableOpacity>
         ))}
-      </View>
+      </View>}
     </KeyboardAvoidingView>
   );
 }
