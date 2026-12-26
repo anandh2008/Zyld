@@ -13,7 +13,7 @@ import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert, BackHandler, FlatList, Image, Keyboard, Linking,
   RefreshControl, ScrollView, Share, StatusBar as RNStatusBar, StyleSheet, Text as RNText, TextInput as RNTextInput,
@@ -91,6 +91,48 @@ function Btn({ title, onPress, kind, disabled, icon }) {
   );
 }
 const Input = (p) => <TextInput placeholderTextColor={C.dim} {...p} style={[s.input, p.multiline && { height: 100, textAlignVertical: 'top' }]} />;
+
+async function pickApk() {
+  const r = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true });
+  if (r.canceled) return null;
+  const f = r.assets[0];
+  if (!f.name.toLowerCase().endsWith('.apk')) throw new Error('Choose a .apk file');
+  const info = await FileSystem.getInfoAsync(f.uri);
+  return { ...f, size: info.size };
+}
+
+async function sendApk(url, file, onProgress) {
+  const task = FileSystem.createUploadTask(url, file.uri, {
+    httpMethod: 'PUT',
+    uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
+    headers: { 'Content-Type': 'application/vnd.android.package-archive' },
+  }, (p) => onProgress(p.totalBytesSent / p.totalBytesExpectedToSend));
+  const res = await task.uploadAsync();
+  if (res.status !== 200) throw new Error(`Upload failed (${res.status})`);
+}
+
+function Choice({ options, value, onChange }) {
+  return (
+    <View style={{ flexDirection: 'row', gap: 10 }}>
+      {options.map(([v, label]) => (
+        <TouchableOpacity key={label} onPress={() => onChange(v)} style={[s.choice, value === v && { borderColor: C.ink, borderWidth: 2 }]}>
+          <Text style={{ color: value === v ? C.ink : C.dim, fontWeight: '700' }}>{label}</Text>
+        </TouchableOpacity>
+      ))}
+    </View>
+  );
+}
+const PRICE = [[false, 'Free'], [true, 'Paid']];
+const SEEN = [['public', 'Public'], ['private', 'Private']];
+
+function Progress({ value }) {
+  return (
+    <View style={{ marginTop: 20 }}>
+      <View style={s.track}><View style={[s.fill, { width: `${Math.round(value * 100)}%` }]} /></View>
+      <Text style={[s.dim, { textAlign: 'center' }]}>Uploading {Math.round(value * 100)}%. Keep the app open.</Text>
+    </View>
+  );
+}
 
 function Auth() {
   const [signup, setSignup] = useState(false);
@@ -180,9 +222,9 @@ function List({ all, open }) {
             <View style={{ flex: 1 }}>
               <Text style={s.title} numberOfLines={1}>{item.name}</Text>
               <Text style={s.dim} numberOfLines={1}>{item.developer}</Text>
-              <Text style={s.meta}>{mb(item.size_bytes)} · {item.downloads} download{item.downloads === 1 ? '' : 's'}</Text>
+              <Text style={s.meta}>{all && item.paid ? 'Paid · ' : ''}{mb(item.size_bytes)} · {item.downloads} download{item.downloads === 1 ? '' : 's'}</Text>
             </View>
-            <View style={s.pill}><Text style={s.pillText}>{all ? statusOf(item) : 'Get'}</Text></View>
+            <View style={s.pill}><Text style={s.pillText}>{all ? statusOf(item) : item.paid ? 'Paid' : 'Get'}</Text></View>
           </TouchableOpacity>
         )}
       />
@@ -190,36 +232,116 @@ function List({ all, open }) {
   );
 }
 
+function Edit({ app, done, back }) {
+  const [name, setName] = useState(app.name);
+  const [version, setVersion] = useState(app.version);
+  const [description, setDescription] = useState(app.description || '');
+  const [icon, setIcon] = useState(app.icon);
+  const [paid, setPaid] = useState(!!app.paid);
+  const [visibility, setVisibility] = useState(app.visibility);
+  const [file, setFile] = useState(null);
+  const [progress, setProgress] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  async function save() {
+    if (!name.trim()) return oops(new Error('Enter the app name'));
+    if (!version.trim()) return oops(new Error('Enter the version'));
+    setBusy(true);
+    try {
+      // the new APK goes first, so a failed upload changes nothing
+      let size_bytes = app.size_bytes;
+      if (file) {
+        setProgress(0);
+        const { uploadUrl } = await api({ action: 'replace_start', id: app.id, size: file.size });
+        await sendApk(uploadUrl, file, setProgress);
+        await api({ action: 'replace_finish', id: app.id });
+        size_bytes = file.size;
+      }
+      const changes = { name: name.trim(), version: version.trim(), description: description.trim(), icon, paid, visibility };
+      const { error } = await supabase.from('apps').update(changes).eq('id', app.id);
+      if (error) throw error;
+      Alert.alert('ZYLD', file ? 'New version is live. The share link is the same.' : 'Changes saved.');
+      done({ ...app, ...changes, size_bytes });
+    } catch (e) {
+      setBusy(false);
+      setProgress(null);
+      oops(e);
+    }
+  }
+
+  return (
+    <ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled">
+      <TouchableOpacity disabled={busy} onPress={back} style={s.backBtn}><Ionicons name="arrow-back" size={20} color={C.ink} /></TouchableOpacity>
+      <Text style={s.h1}>Edit app</Text>
+      <View style={{ alignItems: 'center', marginVertical: 8 }}>
+        <TouchableOpacity disabled={busy} onPress={() => pickIcon().then((v) => v && setIcon(v)).catch(oops)}>
+          <AppIcon app={{ icon, name }} size={104} />
+        </TouchableOpacity>
+        <Text style={s.meta}>Tap to change icon</Text>
+      </View>
+      <Text style={s.label}>App name</Text>
+      <Input value={name} onChangeText={setName} maxLength={60} />
+      <Text style={s.label}>Version</Text>
+      <Input value={version} onChangeText={setVersion} maxLength={20} />
+      <Text style={s.label}>Description</Text>
+      <Input value={description} onChangeText={setDescription} multiline maxLength={1000} />
+      <Text style={s.label}>New version APK (optional)</Text>
+      <TouchableOpacity style={s.fileDrop} disabled={busy} onPress={() => pickApk().then((f) => f && setFile(f)).catch(oops)}>
+        <Ionicons name={file ? 'checkmark-circle' : 'cloud-upload-outline'} size={28} color={C.gold} />
+        <Text style={s.title} numberOfLines={1}>{file ? file.name : 'Choose new APK'}</Text>
+        <Text style={s.meta}>{file ? mb(file.size) : 'Leave empty to keep the current file'}</Text>
+      </TouchableOpacity>
+      <Choice options={PRICE} value={paid} onChange={setPaid} />
+      <Choice options={SEEN} value={visibility} onChange={setVisibility} />
+      {progress !== null ? <Progress value={progress} /> : <Btn title={busy ? 'Saving…' : 'Save changes'} onPress={save} disabled={busy} />}
+    </ScrollView>
+  );
+}
+
 function Detail({ app, admin, back }) {
   const [a, setA] = useState(app);
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(false);
+  // paid apps: undefined while loading, null when not asked yet
+  const [request, setRequest] = useState(undefined);
+  const [asking, setAsking] = useState(false);
+  const [phone, setPhone] = useState('');
+  const [message, setMessage] = useState('');
   const run = async (fn) => { setBusy(true); try { await fn(); } catch (e) { oops(e); } setBusy(false); };
+  const locked = a.paid && !admin;
 
-  const changeIcon = () => run(async () => {
-    const icon = await pickIcon();
-    if (!icon) return;
-    const { error } = await supabase.from('apps').update({ icon }).eq('id', a.id);
-    if (error) throw error;
-    setA({ ...a, icon });
-  });
+  const loadRequest = useCallback(async () => {
+    const { data: auth } = await supabase.auth.getSession();
+    const { data, error } = await supabase.from('requests').select('status')
+      .eq('app_id', app.id).eq('user_id', auth.session?.user.id).maybeSingle();
+    if (error) return oops(error);
+    setRequest(data);
+  }, [app.id]);
+  useEffect(() => { if (locked) loadRequest(); }, [locked, loadRequest]);
+
   const download = () => run(async () => { const { url } = await api({ action: 'download', id: a.id }); await Linking.openURL(url); });
-  const toggle = () => run(async () => {
-    const visibility = a.visibility === 'public' ? 'private' : 'public';
-    const { error } = await supabase.from('apps').update({ visibility }).eq('id', a.id);
-    if (error) throw error;
-    setA({ ...a, visibility });
+  const send = () => run(async () => {
+    const { error } = await supabase.from('requests').insert({ app_id: a.id, phone: phone.trim(), message: message.trim() });
+    if (error && error.code !== '23505') throw error;
+    setAsking(false);
+    await loadRequest();
+    Alert.alert('ZYLD', 'Request sent. The admin will contact you.');
   });
   const remove = () => Alert.alert('Delete app?', a.name, [
     { text: 'Cancel', style: 'cancel' },
     { text: 'Delete', style: 'destructive', onPress: () => run(async () => { await api({ action: 'delete', id: a.id }); back(); }) },
   ]);
+
+  if (editing) return <Edit app={a} back={() => setEditing(false)} done={(next) => { setA(next); setEditing(false); }} />;
+
+  const canDownload = !locked || request?.status === 'approved';
   return (
-    <ScrollView contentContainerStyle={s.page}>
+    <ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled">
       <TouchableOpacity onPress={back} style={s.backBtn}><Ionicons name="arrow-back" size={20} color={C.ink} /></TouchableOpacity>
       <View style={{ alignItems: 'center' }}>
         <AppIcon app={a} size={104} />
         <Text style={[s.h1, { textAlign: 'center', marginTop: 14 }]}>{a.name}</Text>
-        <Text style={{ color: C.gold, fontWeight: '600' }}>{a.developer}</Text>
+        <Text style={{ color: C.gold, fontWeight: '600' }}>{a.developer} · {a.paid ? 'Paid' : 'Free'}</Text>
       </View>
       <View style={s.stats}>
         {[[a.downloads, 'Downloads'], [mb(a.size_bytes), 'Size'], [a.version, 'Version']].map(([v, label]) => (
@@ -230,19 +352,79 @@ function Detail({ app, admin, back }) {
         ))}
       </View>
       {!!a.description && <View><Text style={s.section}>About this app</Text><Text style={s.body}>{a.description}</Text></View>}
-      <Btn icon="download-outline" title={busy ? 'Please wait…' : 'Download APK'} onPress={download} disabled={busy} />
+      {canDownload && <Btn icon="download-outline" title={busy ? 'Please wait…' : 'Download APK'} onPress={download} disabled={busy} />}
+      {!canDownload && request === null && !asking && <Btn icon="chatbubble-ellipses-outline" title="Contact Admin" onPress={() => setAsking(true)} />}
+      {!canDownload && request === null && asking && <View>
+        <Input placeholder="Your phone number (optional)" value={phone} onChangeText={setPhone} keyboardType="phone-pad" maxLength={20} />
+        <Input placeholder="Message (optional)" value={message} onChangeText={setMessage} multiline maxLength={300} />
+        <Btn icon="send-outline" title={busy ? 'Sending…' : 'Send request'} onPress={send} disabled={busy} />
+      </View>}
+      {!canDownload && request?.status === 'new' && <>
+        <View style={s.notice}><Text style={s.noticeText}>Request sent. The admin will contact you.</Text></View>
+        <Btn kind="ghost" title="Check again" onPress={loadRequest} />
+      </>}
       {a.visibility === 'public' && <>
         <Btn kind="ghost" icon="share-social-outline" title="Share link" onPress={() => Share.share({ message: `${a.name} - ${linkOf(a.id)}` })} />
         <Btn kind="ghost" icon="link-outline" title="Copy link" onPress={async () => { await Clipboard.setStringAsync(linkOf(a.id)); Alert.alert('ZYLD', 'Link copied'); }} />
       </>}
       {admin && <>
         {a.visibility === 'private' && <Text style={s.dim}>Private: only you can see this.</Text>}
-        <Btn kind="ghost" icon="image-outline" title="Change app icon" onPress={changeIcon} disabled={busy} />
-        <Btn kind="ghost" title={a.visibility === 'public' ? 'Make private' : 'Make public'} onPress={toggle} disabled={busy} />
+        <Btn kind="ghost" icon="create-outline" title="Edit app / new version" onPress={() => setEditing(true)} />
         <Btn kind="danger" title="Delete" onPress={remove} disabled={busy} />
       </>}
       <Text style={[s.dim, { marginTop: 16, fontSize: 12 }]}>Download ZYLD apps only from this official store.</Text>
     </ScrollView>
+  );
+}
+
+function Requests({ changed }) {
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    const { data, error } = await supabase.from('requests').select('*, apps(name)').order('created_at', { ascending: false }).limit(200);
+    setLoading(false);
+    if (error) return oops(error);
+    setItems(data);
+    changed(data.filter((r) => r.status === 'new').length);
+  }, [changed]);
+  useEffect(() => { load(); }, [load]);
+
+  const act = async (query) => {
+    const { error } = await query;
+    if (error) return oops(error);
+    load();
+  };
+  const open = (url) => Linking.openURL(url).catch(oops);
+
+  return (
+    <FlatList
+      data={items}
+      keyExtractor={(r) => r.id}
+      contentContainerStyle={{ padding: 16, paddingBottom: 48 }}
+      ListHeaderComponent={<Text style={[s.section, { marginTop: 0 }]}>Requests ({items.length})</Text>}
+      refreshControl={<RefreshControl refreshing={loading} onRefresh={load} colors={[C.gold]} />}
+      ListEmptyComponent={!loading && <Text style={s.dim}>No requests yet</Text>}
+      renderItem={({ item }) => (
+        <View style={s.request}>
+          <Text style={s.title}>{item.name} wants {item.apps?.name}</Text>
+          <Text style={s.dim} selectable>{item.email}</Text>
+          {!!item.phone && <Text style={s.dim} selectable>{item.phone}</Text>}
+          {!!item.message && <Text style={[s.body, { marginTop: 6 }]}>{item.message}</Text>}
+          <Text style={s.meta}>{item.status === 'approved' ? 'Download allowed' : 'New'}</Text>
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <View style={{ flex: 1 }}><Btn kind="ghost" icon="mail-outline" title="Email" onPress={() => open(`mailto:${item.email}`)} /></View>
+            {!!item.phone && <View style={{ flex: 1 }}><Btn kind="ghost" icon="call-outline" title="Call" onPress={() => open(`tel:${item.phone.replace(/[^0-9+]/g, '')}`)} /></View>}
+          </View>
+          {item.status === 'new' && <Btn icon="checkmark-circle-outline" title="Allow download (paid)" onPress={() => Alert.alert('Allow download?', `${item.email} can download ${item.apps?.name}. Do this only after payment.`, [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Allow', onPress: () => act(supabase.from('requests').update({ status: 'approved' }).eq('id', item.id)) },
+          ])} />}
+          <Btn kind="danger" title={item.status === 'approved' ? 'Remove access' : 'Remove request'} onPress={() => act(supabase.from('requests').delete().eq('id', item.id))} />
+        </View>
+      )}
+    />
   );
 }
 
@@ -253,16 +435,16 @@ function Upload({ done }) {
   const [version, setVersion] = useState('1.0');
   const [description, setDescription] = useState('');
   const [visibility, setVisibility] = useState('public');
+  const [paid, setPaid] = useState(false);
   const [progress, setProgress] = useState(null);
 
   async function pick() {
-    const r = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true });
-    if (r.canceled) return;
-    const f = r.assets[0];
-    if (!f.name.toLowerCase().endsWith('.apk')) return oops(new Error('Choose a .apk file'));
-    const info = await FileSystem.getInfoAsync(f.uri);
-    setFile({ ...f, size: info.size });
-    if (!name) setName(f.name.replace(/\.apk$/i, ''));
+    try {
+      const f = await pickApk();
+      if (!f) return;
+      setFile(f);
+      if (!name) setName(f.name.replace(/\.apk$/i, ''));
+    } catch (e) { oops(e); }
   }
 
   async function upload() {
@@ -272,17 +454,11 @@ function Upload({ done }) {
     setProgress(0);
     let id;
     try {
-      const start = await api({ action: 'start', name, version, description, visibility, size: file.size });
+      const start = await api({ action: 'start', name, version, description, visibility, paid, size: file.size });
       id = start.id;
       const saved = await supabase.from('apps').update({ icon }).eq('id', id);
       if (saved.error) throw saved.error;
-      const task = FileSystem.createUploadTask(start.uploadUrl, file.uri, {
-        httpMethod: 'PUT',
-        uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
-        headers: { 'Content-Type': 'application/vnd.android.package-archive' },
-      }, (p) => setProgress(p.totalBytesSent / p.totalBytesExpectedToSend));
-      const res = await task.uploadAsync();
-      if (res.status !== 200) throw new Error(`Upload failed (${res.status})`);
+      await sendApk(start.uploadUrl, file, setProgress);
       await api({ action: 'finish', id });
       Alert.alert('ZYLD', visibility === 'public' ? 'Published. It is now in the store.' : 'Saved as private.');
       done();
@@ -312,20 +488,11 @@ function Upload({ done }) {
       <Input placeholder="App name" value={name} onChangeText={setName} maxLength={60} />
       <Input placeholder="Version" value={version} onChangeText={setVersion} maxLength={20} />
       <Input placeholder="Description" value={description} onChangeText={setDescription} multiline maxLength={1000} />
-      <View style={{ flexDirection: 'row', gap: 10 }}>
-        {['public', 'private'].map((v) => (
-          <TouchableOpacity key={v} onPress={() => setVisibility(v)} style={[s.choice, visibility === v && { borderColor: C.ink, borderWidth: 2 }]}>
-            <Text style={{ color: visibility === v ? C.ink : C.dim, fontWeight: '700' }}>{v === 'public' ? 'Public' : 'Private'}</Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-      <Text style={s.dim}>{visibility === 'public' ? 'Everyone can see and download it.' : 'Only you can see it.'}</Text>
-      {busy
-        ? <View style={{ marginTop: 20 }}>
-            <View style={s.track}><View style={[s.fill, { width: `${Math.round(progress * 100)}%` }]} /></View>
-            <Text style={[s.dim, { textAlign: 'center' }]}>Uploading {Math.round(progress * 100)}%. Keep the app open.</Text>
-          </View>
-        : <Btn icon="rocket-outline" title="Publish" onPress={upload} />}
+      <Choice options={PRICE} value={paid} onChange={setPaid} />
+      <Text style={s.dim}>{paid ? 'Users contact you; you allow the download.' : 'Anyone can download it free.'}</Text>
+      <Choice options={SEEN} value={visibility} onChange={setVisibility} />
+      <Text style={s.dim}>{visibility === 'public' ? 'Everyone can see it.' : 'Only you can see it.'}</Text>
+      {busy ? <Progress value={progress} /> : <Btn icon="rocket-outline" title="Publish" onPress={upload} />}
     </ScrollView>
   );
 }
@@ -341,6 +508,8 @@ export default function App() {
   const [admin, setAdmin] = useState(false);
   const [keyboard, setKeyboard] = useState(0);
   const [detail, setDetail] = useState(null);
+  const [waiting, setWaiting] = useState(0);
+  const told = useRef(0);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setUser(data.session?.user ?? null));
@@ -368,6 +537,23 @@ export default function App() {
     return () => { show.remove(); hide.remove(); };
   }, []);
 
+  // admin: look for new requests on open, on screen changes and every 30 seconds
+  useEffect(() => {
+    if (!admin) { setWaiting(0); told.current = 0; return; }
+    const check = async () => {
+      const { count, error } = await supabase.from('requests').select('id', { count: 'exact', head: true }).eq('status', 'new');
+      if (error) return;
+      if (count > told.current) Alert.alert('New request', `${count} user(s) asking for a paid app`, [
+        { text: 'Later' }, { text: 'View', onPress: () => { setDetail(null); setTab('requests'); } },
+      ]);
+      told.current = count;
+      setWaiting(count);
+    };
+    check();
+    const timer = setInterval(check, 30000);
+    return () => clearInterval(timer);
+  }, [admin, tab, detail]);
+
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (detail) { setDetail(null); return true; }
@@ -384,6 +570,7 @@ export default function App() {
   else if (detail) screen = <Detail key={detail.id} app={detail} admin={admin} back={() => setDetail(null)} />;
   else if (admin && tab === 'upload') screen = <Upload done={() => setTab('manage')} />;
   else if (admin && tab === 'manage') screen = <List key="manage" all open={setDetail} />;
+  else if (admin && tab === 'requests') screen = <Requests changed={setWaiting} />;
   else screen = <List key="store" open={setDetail} />;
 
   return (
@@ -403,7 +590,7 @@ export default function App() {
       </View>
       <View style={{ flex: 1 }}>{screen}</View>
       {admin && !keyboard && <View style={s.tabs}>
-        {[['store', 'Store', 'storefront'], ['upload', 'Publish', 'add-circle'], ['manage', 'Manage', 'grid']].map(([k, label, icon]) => (
+        {[['store', 'Store', 'storefront'], ['upload', 'Publish', 'add-circle'], ['manage', 'Manage', 'grid'], ['requests', waiting ? `Requests (${waiting})` : 'Requests', 'chatbubbles']].map(([k, label, icon]) => (
           <TouchableOpacity key={k} style={s.tab} onPress={() => { setDetail(null); setTab(k); }}>
             <View style={[s.tabIcon, tab === k && { backgroundColor: C.goldSoft }]}>
               <Ionicons name={tab === k ? icon : `${icon}-outline`} size={22} color={tab === k ? C.gold : C.dim} />
@@ -451,6 +638,8 @@ const s = StyleSheet.create({
   choice: { flex: 1, borderWidth: 1, borderColor: C.line, borderRadius: 14, padding: 13, alignItems: 'center', marginTop: 12 },
   track: { height: 8, borderRadius: 4, backgroundColor: C.line, overflow: 'hidden', marginBottom: 8 },
   fill: { height: 8, backgroundColor: C.ink },
+  label: { color: C.dim, fontSize: 12, fontWeight: '700', marginTop: 14, marginBottom: -6 },
+  request: { borderWidth: 1, borderColor: C.line, borderRadius: 18, padding: 14, marginTop: 12 },
   notice: { backgroundColor: C.goldSoft, borderRadius: 14, padding: 14, marginTop: 16 },
   noticeText: { color: C.gold, fontWeight: '700', textAlign: 'center' },
   tabs: { flexDirection: 'row', backgroundColor: C.bg, borderTopWidth: 1, borderColor: C.line, paddingTop: 8, paddingBottom: 18 },
