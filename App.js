@@ -15,7 +15,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useState } from 'react';
 import {
-  Alert, BackHandler, FlatList, Image, KeyboardAvoidingView, Linking, Platform,
+  Alert, BackHandler, FlatList, Image, Keyboard, Linking,
   RefreshControl, ScrollView, Share, StatusBar as RNStatusBar, StyleSheet, Text as RNText, TextInput as RNTextInput,
   TouchableOpacity, View,
 } from 'react-native';
@@ -92,30 +92,36 @@ function Btn({ title, onPress, kind, disabled, icon }) {
 }
 const Input = (p) => <TextInput placeholderTextColor={C.dim} {...p} style={[s.input, p.multiline && { height: 100, textAlignVertical: 'top' }]} />;
 
-function Auth({ done }) {
+function Auth() {
+  const [signup, setSignup] = useState(false);
+  const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
 
   async function go() {
+    if (signup && !name.trim()) return oops(new Error('Enter your name'));
+    if (!email.trim() || !password) return oops(new Error('Enter your email and password'));
     setBusy(true);
-    const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
-    if (error) { setBusy(false); return oops(error); }
-    const { data: row } = await supabase.from('admins').select('user_id').eq('user_id', data.user.id).maybeSingle();
-    if (!row) await supabase.auth.signOut();
+    const creds = { email: email.trim(), password };
+    const { data, error } = signup
+      ? await supabase.auth.signUp({ ...creds, options: { data: { name: name.trim() } } })
+      : await supabase.auth.signInWithPassword(creds);
     setBusy(false);
-    if (!row) return oops(new Error('This login is for the ZYLD admin only'));
-    done();
+    if (error) return oops(error);
+    if (signup && !data.session) Alert.alert('ZYLD', 'Check your email to confirm, then login.');
   }
 
   return (
-    <ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled">
-      <TouchableOpacity onPress={done} style={s.backBtn}><Ionicons name="arrow-back" size={20} color={C.ink} /></TouchableOpacity>
-      <Text style={s.h1}>Admin login</Text>
-      <Text style={s.dim}>Only the ZYLD admin can publish apps.</Text>
+    <ScrollView contentContainerStyle={s.authPage} keyboardShouldPersistTaps="handled">
+      <View style={[s.logoBox, s.authLogo]}><Image source={require('./logo.png')} style={{ width: 46, height: 46 }} /></View>
+      <Text style={[s.h1, { textAlign: 'center' }]}>{signup ? 'Create account' : 'Welcome to ZYLD'}</Text>
+      <Text style={[s.dim, { textAlign: 'center', marginBottom: 8 }]}>{signup ? 'Sign up to download our apps' : 'Login to continue'}</Text>
+      {signup && <Input placeholder="Your name" value={name} onChangeText={setName} />}
       <Input placeholder="Email" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" />
-      <Input placeholder="Password" value={password} onChangeText={setPassword} secureTextEntry />
-      <Btn title={busy ? 'Please wait…' : 'Login'} onPress={go} disabled={busy} />
+      <Input placeholder="Password (6+ characters)" value={password} onChangeText={setPassword} secureTextEntry />
+      <Btn title={busy ? 'Please wait…' : signup ? 'Sign up' : 'Login'} onPress={go} disabled={busy} />
+      <Btn kind="ghost" title={signup ? 'I already have an account' : 'New here? Create account'} onPress={() => setSignup(!signup)} />
     </ScrollView>
   );
 }
@@ -159,7 +165,7 @@ function List({ all, open }) {
       <FlatList
         data={apps}
         keyExtractor={(a) => a.id}
-        contentContainerStyle={{ padding: 16, paddingTop: 6 }}
+        contentContainerStyle={{ padding: 16, paddingTop: 2, paddingBottom: 48 }}
         ListHeaderComponent={header}
         refreshControl={<RefreshControl refreshing={loading} onRefresh={load} tintColor={C.gold} colors={[C.gold]} progressBackgroundColor={C.bg} />}
         ListEmptyComponent={!loading && (
@@ -174,7 +180,7 @@ function List({ all, open }) {
             <View style={{ flex: 1 }}>
               <Text style={s.title} numberOfLines={1}>{item.name}</Text>
               <Text style={s.dim} numberOfLines={1}>{item.developer}</Text>
-              <Text style={s.meta}>{mb(item.size_bytes)} · {item.downloads} downloads</Text>
+              <Text style={s.meta}>{mb(item.size_bytes)} · {item.downloads} download{item.downloads === 1 ? '' : 's'}</Text>
             </View>
             <View style={s.pill}><Text style={s.pillText}>{all ? statusOf(item) : 'Get'}</Text></View>
           </TouchableOpacity>
@@ -330,65 +336,73 @@ export default function App() {
     PlusJakartaSans_700Bold, PlusJakartaSans_800ExtraBold,
   });
   const [tab, setTab] = useState('store');
+  // undefined while loading, null when logged out
+  const [user, setUser] = useState(undefined);
   const [admin, setAdmin] = useState(false);
-  const [login, setLogin] = useState(false);
+  const [keyboard, setKeyboard] = useState(0);
   const [detail, setDetail] = useState(null);
 
   useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => setUser(data.session?.user ?? null));
+    const { data } = supabase.auth.onAuthStateChange((_e, session) => {
+      setUser((old) => (old && old.id === session?.user?.id ? old : session?.user ?? null));
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
+
+  // the server decides who is admin; everyone else gets the user page
+  useEffect(() => {
+    setAdmin(false);
+    setTab('store');
+    setDetail(null);
+    if (!user) return;
     let alive = true;
-    const check = async (session) => {
-      if (!session) return alive && setAdmin(false);
-      const { data, error } = await supabase.from('admins').select('user_id').eq('user_id', session.user.id).maybeSingle();
-      if (!alive || error) return;
-      setAdmin(!!data);
-      // old non-admin logins from earlier versions are signed out
-      if (!data) supabase.auth.signOut();
-    };
-    supabase.auth.getSession().then(({ data }) => check(data.session));
-    const { data } = supabase.auth.onAuthStateChange((_e, session) => setTimeout(() => check(session), 0));
-    return () => { alive = false; data.subscription.unsubscribe(); };
+    supabase.from('admins').select('user_id').eq('user_id', user.id).maybeSingle()
+      .then(({ data }) => { if (alive) setAdmin(!!data); });
+    return () => { alive = false; };
+  }, [user]);
+
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', (e) => setKeyboard(e.endCoordinates.height));
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboard(0));
+    return () => { show.remove(); hide.remove(); };
   }, []);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (detail) { setDetail(null); return true; }
-      if (login) { setLogin(false); return true; }
       if (tab !== 'store') { setTab('store'); return true; }
       return false;
     });
     return () => sub.remove();
-  }, [detail, login, tab]);
+  }, [detail, tab]);
 
-  if (!fontsLoaded && !fontError) return <View style={s.root} />;
+  if ((!fontsLoaded && !fontError) || user === undefined) return <View style={s.root} />;
 
   let screen;
-  if (detail) screen = <Detail key={detail.id} app={detail} admin={admin} back={() => setDetail(null)} />;
-  else if (login && !admin) screen = <Auth done={() => setLogin(false)} />;
+  if (!user) screen = <Auth />;
+  else if (detail) screen = <Detail key={detail.id} app={detail} admin={admin} back={() => setDetail(null)} />;
   else if (admin && tab === 'upload') screen = <Upload done={() => setTab('manage')} />;
-  else if (admin && tab === 'manage') screen = (
-    <View style={{ flex: 1 }}>
-      <List key="manage" all open={setDetail} />
-      <View style={{ paddingHorizontal: 16, paddingBottom: 8 }}>
-        <Btn kind="ghost" title="Logout" onPress={() => { setTab('store'); setLogin(false); supabase.auth.signOut(); }} />
-      </View>
-    </View>
-  );
+  else if (admin && tab === 'manage') screen = <List key="manage" all open={setDetail} />;
   else screen = <List key="store" open={setDetail} />;
 
   return (
-    <KeyboardAvoidingView style={s.root} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+    <View style={[s.root, { paddingBottom: keyboard }]}>
       <StatusBar style="dark" />
       <View style={s.header}>
         <View style={s.logoBox}><Image source={require('./logo.png')} style={{ width: 24, height: 24 }} /></View>
         <Text style={s.brand}>ZYLD</Text>
-        {!admin && (
-          <TouchableOpacity style={{ marginLeft: 'auto', padding: 8 }} onPress={() => { setDetail(null); setLogin(true); }}>
-            <Ionicons name="lock-closed-outline" size={18} color={C.dim} />
+        {!!user && (
+          <TouchableOpacity style={{ marginLeft: 'auto', padding: 8 }} onPress={() => Alert.alert('Logout?', user.email, [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Logout', style: 'destructive', onPress: () => supabase.auth.signOut() },
+          ])}>
+            <Ionicons name="log-out-outline" size={22} color={C.dim} />
           </TouchableOpacity>
         )}
       </View>
       <View style={{ flex: 1 }}>{screen}</View>
-      {admin && <View style={s.tabs}>
+      {admin && !keyboard && <View style={s.tabs}>
         {[['store', 'Store', 'storefront'], ['upload', 'Publish', 'add-circle'], ['manage', 'Manage', 'grid']].map(([k, label, icon]) => (
           <TouchableOpacity key={k} style={s.tab} onPress={() => { setDetail(null); setTab(k); }}>
             <View style={[s.tabIcon, tab === k && { backgroundColor: C.goldSoft }]}>
@@ -398,7 +412,7 @@ export default function App() {
           </TouchableOpacity>
         ))}
       </View>}
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 
@@ -409,13 +423,15 @@ const s = StyleSheet.create({
   logoBox: { width: 38, height: 38, borderRadius: 11, backgroundColor: C.ink, alignItems: 'center', justifyContent: 'center' },
   brand: { color: C.ink, fontSize: 20, fontWeight: '800', letterSpacing: 3 },
   page: { padding: 20, paddingBottom: 48 },
+  authPage: { flexGrow: 1, justifyContent: 'center', padding: 24, paddingBottom: 60 },
+  authLogo: { width: 76, height: 76, borderRadius: 22, alignSelf: 'center', marginBottom: 14 },
   h1: { color: C.ink, fontSize: 25, fontWeight: '800', marginVertical: 6 },
   section: { color: C.ink, fontSize: 18, fontWeight: '800', marginTop: 24, marginBottom: 6 },
   title: { color: C.ink, fontSize: 15, fontWeight: '700' },
   body: { color: C.body, lineHeight: 23 },
   dim: { color: C.dim, marginTop: 2, fontSize: 13 },
   meta: { color: C.dim, fontSize: 12, marginTop: 3, fontWeight: '500' },
-  search: { flexDirection: 'row', alignItems: 'center', gap: 10, marginHorizontal: 16, paddingHorizontal: 16, borderRadius: 14, backgroundColor: C.soft },
+  search: { flexDirection: 'row', alignItems: 'center', gap: 10, marginHorizontal: 16, marginBottom: 12, paddingHorizontal: 16, borderRadius: 14, backgroundColor: C.soft },
   searchInput: { flex: 1, color: C.ink, paddingVertical: 12 },
   hero: { borderRadius: 20, padding: 22, marginTop: 10 },
   heroSmall: { color: '#E4C25B', fontSize: 11, fontWeight: '700', letterSpacing: 2 },
