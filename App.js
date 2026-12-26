@@ -15,7 +15,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Alert, BackHandler, FlatList, Image, Keyboard, Linking,
+  BackHandler, FlatList, Image, Keyboard, Linking, Modal,
   RefreshControl, ScrollView, Share, StatusBar as RNStatusBar, StyleSheet, Text as RNText, TextInput as RNTextInput,
   TouchableOpacity, View,
 } from 'react-native';
@@ -67,7 +67,50 @@ async function api(body) {
   if (!res.ok) throw new Error(out.error || 'Something went wrong');
   return out;
 }
-const oops = (e) => Alert.alert('ZYLD', e.message || String(e));
+// themed pop-up, called the same way as Alert.alert
+let showPopup = () => {};
+const popup = (title, message, buttons) => showPopup({ title, message, buttons });
+
+function Popup() {
+  const [box, setBox] = useState(null);
+  useEffect(() => {
+    showPopup = setBox;
+    return () => { showPopup = () => {}; };
+  }, []);
+  if (!box) return null;
+  const buttons = box.buttons || [{ text: 'OK' }];
+  const press = (b) => { setBox(null); b.onPress?.(); };
+  // "ZYLD" alone is only the app name, so it is not repeated as a heading
+  const title = box.title === 'ZYLD' ? null : box.title;
+  const danger = buttons.some((b) => b.style === 'destructive') || /delete|logout/i.test(box.title);
+  const icon = danger ? (/logout/i.test(box.title) ? 'log-out-outline' : 'trash-outline') : 'notifications-outline';
+  return (
+    <Modal transparent visible animationType="fade" statusBarTranslucent onRequestClose={() => setBox(null)}>
+      <View style={s.shade}>
+        <View style={s.dialog}>
+          <View style={[s.dialogIcon, danger && { backgroundColor: '#FCEBEA' }]}>
+            <Ionicons name={icon} size={26} color={danger ? C.red : C.gold} />
+          </View>
+          {!!title && <Text style={s.dialogTitle}>{title}</Text>}
+          {!!box.message && <Text style={s.dialogText}>{box.message}</Text>}
+          <View style={{ flexDirection: 'row', gap: 10, marginTop: 20 }}>
+            {buttons.map((b, i) => {
+              const quiet = b.style === 'cancel' || (buttons.length > 1 && i === 0);
+              return (
+                <TouchableOpacity key={b.text} activeOpacity={0.8} onPress={() => press(b)}
+                  style={[s.dialogBtn, { backgroundColor: quiet ? C.soft : b.style === 'destructive' ? C.red : C.ink }]}>
+                  <Text style={{ color: quiet ? C.ink : '#FFFFFF', fontWeight: '700', fontSize: 15 }}>{b.text}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+const oops = (e) => popup('ZYLD', e.message || String(e));
 
 // Square crop, shrink to 192px, return a small data URL
 async function pickIcon() {
@@ -218,7 +261,7 @@ function Auth() {
     if (!error) ({ error } = await supabase.auth.updateUser({ password }));
     setBusy(false);
     if (error) return oops(error);
-    Alert.alert('ZYLD', 'Password changed.');
+    popup('ZYLD', 'Password changed.');
   }
 
   if (reset) return (
@@ -249,7 +292,7 @@ function Auth() {
       : await supabase.auth.signInWithPassword(creds);
     setBusy(false);
     if (error) return oops(error);
-    if (signup && !data.session) Alert.alert('ZYLD', 'Check your email to confirm, then login.');
+    if (signup && !data.session) popup('ZYLD', 'Check your email to confirm, then login.');
   }
 
   return (
@@ -387,7 +430,7 @@ function Edit({ app, done, back }) {
       const changes = { name: name.trim(), version: version.trim(), description: description.trim(), whats_new: whatsNew.trim(), icon, paid, visibility };
       const { error } = await supabase.from('apps').update(changes).eq('id', app.id);
       if (error) throw error;
-      Alert.alert('ZYLD', file ? 'New version is live. The share link is the same.' : 'Changes saved.');
+      popup('ZYLD', file ? 'New version is live. The share link is the same.' : 'Changes saved.');
       done({ ...app, ...changes, size_bytes });
     } catch (e) {
       setBusy(false);
@@ -469,9 +512,9 @@ function Detail({ app, admin, back }) {
     if (error && error.code !== '23505') throw error;
     setAsking(false);
     await loadRequest();
-    Alert.alert('ZYLD', 'Request sent. The admin will contact you.');
+    popup('ZYLD', 'Request sent. The admin will contact you.');
   });
-  const remove = () => Alert.alert('Delete app?', a.name, [
+  const remove = () => popup('Delete app?', a.name, [
     { text: 'Cancel', style: 'cancel' },
     { text: 'Delete', style: 'destructive', onPress: () => run(async () => { await api({ action: 'delete', id: a.id }); back(); }) },
   ]);
@@ -511,7 +554,7 @@ function Detail({ app, admin, back }) {
       </>}
       {a.visibility === 'public' && <>
         <Btn kind="ghost" icon="share-social-outline" title="Share link" onPress={() => Share.share({ message: `${a.name} - ${linkOf(a.id)}` })} />
-        <Btn kind="ghost" icon="link-outline" title="Copy link" onPress={async () => { await Clipboard.setStringAsync(linkOf(a.id)); Alert.alert('ZYLD', 'Link copied'); }} />
+        <Btn kind="ghost" icon="link-outline" title="Copy link" onPress={async () => { await Clipboard.setStringAsync(linkOf(a.id)); popup('ZYLD', 'Link copied'); }} />
       </>}
       {admin && <>
         {a.visibility === 'private' && <Text style={s.dim}>Private: only you can see this.</Text>}
@@ -563,7 +606,7 @@ function Requests({ changed }) {
             <View style={{ flex: 1 }}><Btn kind="ghost" icon="mail-outline" title="Email" onPress={() => open(`mailto:${item.email}`)} /></View>
             {!!item.phone && <View style={{ flex: 1 }}><Btn kind="ghost" icon="call-outline" title="Call" onPress={() => open(`tel:${item.phone.replace(/[^0-9+]/g, '')}`)} /></View>}
           </View>
-          {item.status === 'new' && <Btn icon="checkmark-circle-outline" title="Allow download (paid)" onPress={() => Alert.alert('Allow download?', `${item.email} can download ${item.apps?.name}. Do this only after payment.`, [
+          {item.status === 'new' && <Btn icon="checkmark-circle-outline" title="Allow download (paid)" onPress={() => popup('Allow download?', `${item.email} can download ${item.apps?.name}. Do this only after payment.`, [
             { text: 'Cancel', style: 'cancel' },
             { text: 'Allow', onPress: () => act(supabase.from('requests').update({ status: 'approved' }).eq('id', item.id)) },
           ])} />}
@@ -608,7 +651,7 @@ function Upload({ done }) {
       await saveShots(id, shots);
       await sendApk(start.uploadUrl, file, setProgress);
       await api({ action: 'finish', id });
-      Alert.alert('ZYLD', visibility === 'public' ? 'Published. It is now in the store.' : 'Saved as private.');
+      popup('ZYLD', visibility === 'public' ? 'Published. It is now in the store.' : 'Saved as private.');
       done();
     } catch (e) {
       if (id) await api({ action: 'delete', id }).catch(() => {});
@@ -702,7 +745,7 @@ export default function App() {
     const check = async () => {
       const { count, error } = await supabase.from('requests').select('id', { count: 'exact', head: true }).eq('status', 'new');
       if (error) return;
-      if (count > told.current) Alert.alert('New request', `${count} user(s) asking for a paid app`, [
+      if (count > told.current) popup('New request', `${count} user(s) asking for a paid app`, [
         { text: 'Later' }, { text: 'View', onPress: () => { setDetail(null); setTab('requests'); } },
       ]);
       told.current = count;
@@ -739,7 +782,7 @@ export default function App() {
         <View style={s.logoBox}><Image source={require('./logo.png')} style={{ width: 24, height: 24 }} /></View>
         <Text style={s.brand}>ZYLD</Text>
         {!!user && (
-          <TouchableOpacity style={{ marginLeft: 'auto', padding: 8 }} onPress={() => Alert.alert('Logout?', user.email, [
+          <TouchableOpacity style={{ marginLeft: 'auto', padding: 8 }} onPress={() => popup('Logout?', user.email, [
             { text: 'Cancel', style: 'cancel' },
             { text: 'Logout', style: 'destructive', onPress: () => supabase.auth.signOut() },
           ])}>
@@ -754,6 +797,7 @@ export default function App() {
         </TouchableOpacity>
       )}
       <View style={{ flex: 1 }}>{screen}</View>
+      <Popup />
       {admin && !keyboard && <View style={s.tabs}>
         {[['store', 'Store', 'storefront'], ['upload', 'Publish', 'add-circle'], ['manage', 'Manage', 'grid'], ['requests', waiting ? `Requests (${waiting})` : 'Requests', 'chatbubbles']].map(([k, label, icon]) => (
           <TouchableOpacity key={k} style={s.tab} onPress={() => { setDetail(null); setTab(k); }}>
@@ -807,6 +851,12 @@ const s = StyleSheet.create({
   shotAdd: { alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderStyle: 'dashed', borderColor: '#C9CCD4' },
   shotRemove: { position: 'absolute', top: 6, right: 6, width: 26, height: 26, borderRadius: 13, backgroundColor: 'rgba(0,0,0,0.65)', alignItems: 'center', justifyContent: 'center' },
   banner: { flexDirection: 'row', alignItems: 'center', gap: 10, marginHorizontal: 16, marginBottom: 10, padding: 12, borderRadius: 14, backgroundColor: C.goldSoft },
+  shade: { flex: 1, backgroundColor: 'rgba(17,19,24,0.55)', alignItems: 'center', justifyContent: 'center', padding: 28 },
+  dialog: { width: '100%', maxWidth: 360, backgroundColor: C.bg, borderRadius: 24, padding: 22, alignItems: 'center' },
+  dialogIcon: { width: 54, height: 54, borderRadius: 27, backgroundColor: C.goldSoft, alignItems: 'center', justifyContent: 'center', marginBottom: 12 },
+  dialogTitle: { color: C.ink, fontSize: 19, fontWeight: '800', textAlign: 'center' },
+  dialogText: { color: C.body, fontSize: 14, lineHeight: 21, textAlign: 'center', marginTop: 6 },
+  dialogBtn: { flex: 1, borderRadius: 14, paddingVertical: 14, alignItems: 'center' },
   label: { color: C.dim, fontSize: 12, fontWeight: '700', marginTop: 14, marginBottom: -6 },
   request: { borderWidth: 1, borderColor: C.line, borderRadius: 18, padding: 14, marginTop: 12 },
   notice: { backgroundColor: C.goldSoft, borderRadius: 14, padding: 14, marginTop: 16 },
