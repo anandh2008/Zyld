@@ -5,11 +5,21 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./icon.png",
-    "splash": { "image": "./logo.png", "backgroundColor": "#0D0D0F", "resizeMode": "contain" },
+    "splash": {
+      "image": "./logo.png",
+      "backgroundColor": "#0D0D0F",
+      "resizeMode": "contain"
+    },
     "android": {
       "package": "com.anandh.zyld",
-      "versionCode": 1,
-      "adaptiveIcon": { "foregroundImage": "./adaptive.png", "backgroundColor": "#0D0D0F" }
-    }
+      "versionCode": 2,
+      "adaptiveIcon": {
+        "foregroundImage": "./adaptive.png",
+        "backgroundColor": "#0D0D0F"
+      }
+    },
+    "plugins": [
+      "expo-notifications"
+    ]
   }
 }

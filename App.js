@@ -5,17 +5,21 @@ import {
 } from '@expo-google-fonts/plus-jakarta-sans';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { createClient } from '@supabase/supabase-js';
 import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
+import * as BackgroundTask from 'expo-background-task';
+import * as TaskManager from 'expo-task-manager';
+import * as Notifications from 'expo-notifications';
 import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  BackHandler, FlatList, Image, Keyboard, Linking, Modal,
+  AppState, BackHandler, FlatList, Image, Keyboard, Linking, Modal,
   RefreshControl, ScrollView, Share, StatusBar as RNStatusBar, StyleSheet, Text as RNText, TextInput as RNTextInput,
   TouchableOpacity, View,
 } from 'react-native';
@@ -41,9 +45,10 @@ const font = (style) => {
 const Text = ({ style, ...p }) => <RNText {...p} style={font(style)} />;
 const TextInput = ({ style, ...p }) => <RNTextInput {...p} style={font(style)} />;
 const mb = (b) => (b / 1048576).toFixed(1) + ' MB';
-const statusOf = (a) => a.visibility === 'private' ? 'Private' : a.hidden ? 'Hidden' : 'Public';
+const statusOf = (a) => a.visibility === 'private' ? 'Private' : a.visibility === 'processing' ? 'Processing' : a.hidden ? 'Hidden' : 'Public';
+const dayOf = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 // version of this ZYLD build; raise it with every new ZYLD release
-const MY_VERSION = '1.1';
+const MY_VERSION = '1.2';
 const parts = (v) => String(v || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
 const newer = (a, b) => {
   const x = parts(a), y = parts(b);
@@ -67,6 +72,49 @@ async function api(body) {
   if (!res.ok) throw new Error(out.error || 'Something went wrong');
   return out;
 }
+// show the notification even while the app is open
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: false }),
+});
+
+// Apps that are new or have a new version since the last look stored under `key`
+async function changes(key) {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/apps?select=id,name,version&status=eq.ready&visibility=eq.public&hidden=eq.false&limit=1000`,
+    { headers: { apikey: SUPABASE_KEY } });
+  if (!res.ok) throw new Error('Could not check for updates');
+  const apps = await res.json();
+  const old = JSON.parse((await AsyncStorage.getItem(key)) || 'null');
+  await AsyncStorage.setItem(key, JSON.stringify(Object.fromEntries(apps.map((a) => [a.id, a.version]))));
+  // the first look only remembers what is there
+  if (!old) return [];
+  return apps.filter((a) => old[a.id] !== a.version).map((a) => ({ ...a, fresh: !old[a.id] }));
+}
+const newsOf = (a) => a.fresh ? `${a.name}: new app` : `${a.name}: version ${a.version}`;
+
+// runs now and then while the app is closed (Android decides exactly when)
+const CHECK_TASK = 'zyld-update-check';
+TaskManager.defineTask(CHECK_TASK, async () => {
+  try {
+    for (const a of await changes('notified')) {
+      await Notifications.scheduleNotificationAsync({
+        content: { title: a.name, body: a.fresh ? 'New app in ZYLD. Tap to see it.' : `New version ${a.version} is available. Tap to update.`, data: { appId: a.id } },
+        trigger: { channelId: 'default' },
+      });
+    }
+    return BackgroundTask.BackgroundTaskResult.Success;
+  } catch {
+    return BackgroundTask.BackgroundTaskResult.Failed;
+  }
+});
+
+async function startUpdateCheck() {
+  await Notifications.setNotificationChannelAsync('default', { name: 'App updates', importance: Notifications.AndroidImportance.HIGH });
+  const { status } = await Notifications.getPermissionsAsync();
+  if (status !== 'granted') await Notifications.requestPermissionsAsync();
+  await changes('notified').catch(() => {});
+  await BackgroundTask.registerTaskAsync(CHECK_TASK, { minimumInterval: 15 });
+}
+
 // themed pop-up, called the same way as Alert.alert
 let showPopup = () => {};
 const popup = (title, message, buttons) => showPopup({ title, message, buttons });
@@ -222,7 +270,31 @@ function Choice({ options, value, onChange }) {
   );
 }
 const PRICE = [[false, 'Free'], [true, 'Paid']];
-const SEEN = [['public', 'Public'], ['private', 'Private']];
+const SEEN = [['public', 'Public'], ['private', 'Private'], ['processing', 'Processing']];
+
+// optional date for a Processing app; it turns public by itself when that day starts
+function ReleaseDate({ value, onChange, disabled }) {
+  const pick = () => {
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    tomorrow.setHours(0, 0, 0, 0);
+    DateTimePickerAndroid.open({
+      value: value ? new Date(value) : tomorrow, mode: 'date', minimumDate: tomorrow,
+      onChange: (event, day) => {
+        if (event.type !== 'set' || !day) return;
+        day.setHours(0, 0, 0, 0);
+        onChange(day.toISOString());
+      },
+    });
+  };
+  return (
+    <View>
+      <Btn kind="ghost" icon="calendar-outline" title={value ? `Release on ${dayOf(value)}` : 'Add release date (optional)'} onPress={pick} disabled={disabled} />
+      {!!value && <Btn kind="ghost" title="Remove date" onPress={() => onChange(null)} disabled={disabled} />}
+      <Text style={s.dim}>{value ? 'Becomes public by itself on this date.' : 'Stays hidden until you release it.'}</Text>
+    </View>
+  );
+}
 
 function Progress({ value }) {
   return (
@@ -385,6 +457,7 @@ function Edit({ app, done, back }) {
   const [icon, setIcon] = useState(app.icon);
   const [paid, setPaid] = useState(!!app.paid);
   const [visibility, setVisibility] = useState(app.visibility);
+  const [releaseAt, setReleaseAt] = useState(app.release_at || null);
   const [file, setFile] = useState(null);
   const [progress, setProgress] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -427,7 +500,7 @@ function Edit({ app, done, back }) {
         size_bytes = file.size;
       }
       await updateShots();
-      const changes = { name: name.trim(), version: version.trim(), description: description.trim(), whats_new: whatsNew.trim(), icon, paid, visibility };
+      const changes = { name: name.trim(), version: version.trim(), description: description.trim(), whats_new: whatsNew.trim(), icon, paid, visibility, release_at: visibility === 'processing' ? releaseAt : null };
       const { error } = await supabase.from('apps').update(changes).eq('id', app.id);
       if (error) throw error;
       popup('ZYLD', file ? 'New version is live. The share link is the same.' : 'Changes saved.');
@@ -467,6 +540,7 @@ function Edit({ app, done, back }) {
       </TouchableOpacity>
       <Choice options={PRICE} value={paid} onChange={setPaid} />
       <Choice options={SEEN} value={visibility} onChange={setVisibility} />
+      {visibility === 'processing' && <ReleaseDate value={releaseAt} onChange={setReleaseAt} disabled={busy} />}
       {progress !== null ? <Progress value={progress} /> : <Btn title={busy ? 'Saving…' : 'Save changes'} onPress={save} disabled={busy} />}
     </ScrollView>
   );
@@ -514,6 +588,15 @@ function Detail({ app, admin, back }) {
     await loadRequest();
     popup('ZYLD', 'Request sent. The admin will contact you.');
   });
+  const release = () => popup('Release now?', `${a.name} becomes public for everyone.`, [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Release', onPress: () => run(async () => {
+      const changes = { visibility: 'public', release_at: null };
+      const { error } = await supabase.from('apps').update(changes).eq('id', a.id);
+      if (error) throw error;
+      setA({ ...a, ...changes });
+    }) },
+  ]);
   const remove = () => popup('Delete app?', a.name, [
     { text: 'Cancel', style: 'cancel' },
     { text: 'Delete', style: 'destructive', onPress: () => run(async () => { await api({ action: 'delete', id: a.id }); back(); }) },
@@ -558,6 +641,10 @@ function Detail({ app, admin, back }) {
       </>}
       {admin && <>
         {a.visibility === 'private' && <Text style={s.dim}>Private: only you can see this.</Text>}
+        {a.visibility === 'processing' && <>
+          <Text style={s.dim}>{a.release_at ? `Processing: releases on ${dayOf(a.release_at)}.` : 'Processing: hidden until you release it.'}</Text>
+          <Btn icon="rocket-outline" title="Release now" onPress={release} disabled={busy} />
+        </>}
         <Btn kind="ghost" icon="create-outline" title="Edit app / new version" onPress={() => setEditing(true)} />
         <Btn kind="danger" title="Delete" onPress={remove} disabled={busy} />
       </>}
@@ -624,6 +711,7 @@ function Upload({ done }) {
   const [version, setVersion] = useState('1.0');
   const [description, setDescription] = useState('');
   const [visibility, setVisibility] = useState('public');
+  const [releaseAt, setReleaseAt] = useState(null);
   const [paid, setPaid] = useState(false);
   const [shots, setShots] = useState([]);
   const [progress, setProgress] = useState(null);
@@ -644,14 +732,17 @@ function Upload({ done }) {
     setProgress(0);
     let id;
     try {
-      const start = await api({ action: 'start', name, version, description, visibility, paid, size: file.size });
+      // the server starts it as private; Processing is set before the app goes live
+      const start = await api({ action: 'start', name, version, description, visibility: visibility === 'public' ? 'public' : 'private', paid, size: file.size });
       id = start.id;
-      const saved = await supabase.from('apps').update({ icon }).eq('id', id);
+      const saved = await supabase.from('apps').update(visibility === 'processing' ? { icon, visibility, release_at: releaseAt } : { icon }).eq('id', id);
       if (saved.error) throw saved.error;
       await saveShots(id, shots);
       await sendApk(start.uploadUrl, file, setProgress);
       await api({ action: 'finish', id });
-      popup('ZYLD', visibility === 'public' ? 'Published. It is now in the store.' : 'Saved as private.');
+      popup('ZYLD', visibility === 'public' ? 'Published. It is now in the store.'
+        : visibility === 'private' ? 'Saved as private.'
+        : releaseAt ? `Saved. It will be released on ${dayOf(releaseAt)}.` : 'Saved. Release it when you are ready.');
       done();
     } catch (e) {
       if (id) await api({ action: 'delete', id }).catch(() => {});
@@ -684,7 +775,9 @@ function Upload({ done }) {
       <Choice options={PRICE} value={paid} onChange={setPaid} />
       <Text style={s.dim}>{paid ? 'Users contact you; you allow the download.' : 'Anyone can download it free.'}</Text>
       <Choice options={SEEN} value={visibility} onChange={setVisibility} />
-      <Text style={s.dim}>{visibility === 'public' ? 'Everyone can see it.' : 'Only you can see it.'}</Text>
+      {visibility === 'processing'
+        ? <ReleaseDate value={releaseAt} onChange={setReleaseAt} disabled={busy} />
+        : <Text style={s.dim}>{visibility === 'public' ? 'Everyone can see it.' : 'Only you can see it.'}</Text>}
       {busy ? <Progress value={progress} /> : <Btn icon="rocket-outline" title="Publish" onPress={upload} />}
     </ScrollView>
   );
@@ -708,7 +801,7 @@ export default function App() {
   useEffect(() => {
     setUpdate(null);
     if (!user) return;
-    supabase.from('apps').select('*').ilike('name', 'zyld').eq('status', 'ready').eq('visibility', 'public')
+    supabase.from('apps').select('*').ilike('name', 'zyld%').eq('status', 'ready').eq('visibility', 'public')
       .order('created_at', { ascending: false }).limit(1)
       .then(({ data }) => { if (data?.[0] && newer(data[0].version, MY_VERSION)) setUpdate(data[0]); });
   }, [user]);
@@ -720,6 +813,45 @@ export default function App() {
     });
     return () => data.subscription.unsubscribe();
   }, []);
+
+  useEffect(() => {
+    if (user) startUpdateCheck().catch((e) => console.log('check', e.message));
+  }, [user?.id]);
+
+  // pop up on opening the app, or coming back to it, when something is new
+  useEffect(() => {
+    if (!user) return;
+    let busy = false;
+    const look = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const news = await changes('seen');
+        if (news.length) {
+          const open = async () => {
+            const { data } = await supabase.from('apps').select('*').eq('id', news[0].id).maybeSingle();
+            setTab('store');
+            setDetail(news.length === 1 ? data : null);
+          };
+          popup('New update', news.slice(0, 5).map(newsOf).join('\n') + (news.length > 5 ? `\n+ ${news.length - 5} more` : ''),
+            [{ text: 'Later' }, { text: 'View', onPress: () => open().catch(oops) }]);
+        }
+      } catch (e) { console.log('check', e.message); }
+      busy = false;
+    };
+    look();
+    const sub = AppState.addEventListener('change', (state) => { if (state === 'active') look(); });
+    return () => sub.remove();
+  }, [user?.id]);
+
+  // a tapped notification opens that app's page
+  const tapped = Notifications.useLastNotificationResponse();
+  useEffect(() => {
+    const request = tapped?.notification.request;
+    const id = request?.content.data?.appId;
+    if (!user || !id) return;
+    supabase.from('apps').select('*').eq('id', id).maybeSingle().then(({ data }) => { if (data) setDetail(data); });
+  }, [tapped, user?.id]);
 
   // the server decides who is admin; everyone else gets the user page
   useEffect(() => {
